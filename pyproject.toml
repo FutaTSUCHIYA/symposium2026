@@ -1,0 +1,10 @@
+[project]
+name = "symposium2026"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "openai-whisper>=20250625",
+    "pyannote-audio>=4.0.4",
+]
