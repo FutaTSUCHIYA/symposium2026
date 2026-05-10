@@ -1,0 +1,1 @@
+https://github.com/FutaTSUCHIYA/symposium2026/blob/b665c3e02ef31aaa1ab3906f7b7abf3baa9b1947/proposed.png
