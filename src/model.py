@@ -3,3 +3,76 @@ import torch.nn as nn
 import whisper
 from pyannote.audio import Model
 
+from config import MODEL_NAME, DEVICE
+
+class WhisperSETypeA(nn.Module):
+    """
+    Whisper Encoderの入力に256次元Speaker Embeddingを次元方向にconcatしたモデル
+    """
+    def __init__(self, model_name=MODEL_NAME, device=DEVICE):
+        super().__init__()
+        self.pretrained_model = whisper.load_model(model_name, device=device)
+        
+        old_conv1 = self.pretrained_model.encoder.conv1
+        # n_mels+256次元の入力を受け取る新しいconv1d layerを定義
+        new_conv1 = nn.Conv1d(
+            in_channels=self.pretrained_model.dims.n_mels + 256,
+            out_channels=old_conv1.out_channels,
+            kernel_size=old_conv1.kernel_size,
+            stride=old_conv1.stride,
+            padding=old_conv1.padding
+        )
+        # old_conv1の重み(元々のn_mels次元分)を新しいconv1d layerに移植
+        new_conv1.weight[:, :self.pretrained_model.dims.n_mels, :] = old_conv1.weight[:, :self.pretrained_model.dims.n_mels, :]
+        # 残りの256次元分の重みを0.01 * 平均値で初期化
+        new_conv1.weight[:, self.pretrained_model.dims.n_mels:, :] = 0.01 * old_conv1.weight[:, self.pretrained_model.dims.n_mels:, :].mean(dim=1, keepdim=True)
+        new_conv1.bias = old_conv1.bias
+        self.pretrained_model.encoder.conv1 = new_conv1
+
+    def forward(self, mel, speaker_embedding, tokens):
+        features = torch.cat([mel, speaker_embedding], dim=1)
+        return self.pretrained_model(features, tokens)
+
+    def __getattr__(self, name):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            return getattr(self.pretrained_model, name)
+
+class WhisperSETypeB(nn.Module):
+    """
+    256次元Speaker Embeddingを線形層で128次元に変換し、Whisper Encoderの入力に加算するモデル
+    """
+    def __init__(self, model_name=MODEL_NAME, device=DEVICE):
+        super().__init__()
+        self.pretrained_model = whisper.load_model(model_name, device=device)
+        self.linear = nn.Linear(256, 128, device=device)
+
+    def forward(self, mel, speaker_embedding, tokens):
+        speaker_features = self.linear(speaker_embedding)
+        return self.pretrained_model(mel + speaker_features, tokens)
+
+    def __getattr__(self, name):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            return getattr(self.pretrained_model, name)
+
+class WhisperSETypeC(nn.Module):
+    """
+    256次元Speaker Embeddingを線形層で1280次元に変換し、Whisper Encoderの出力に加算するモデル
+    """
+    def __init__(self, model_name=MODEL_NAME, device=DEVICE):
+        super().__init__()
+        self.pretrained_model = whisper.load_model(model_name, device=device)
+        self.linear = nn.Linear(256, 1280, device=device)
+
+    def forward(self, mel, speaker_embedding, tokens):
+        speaker_features = self.linear(speaker_embedding)
+        return self.pretrained_model.decoder(tokens, self.pretrained_model.encoder(mel) + speaker_features)
+
+    def __getattr__(self, name):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            return getattr(self.pretrained_model, name)
