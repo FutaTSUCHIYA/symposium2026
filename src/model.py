@@ -3,7 +3,7 @@ import torch.nn as nn
 import whisper
 from pyannote.audio import Model
 
-from config import MODEL_NAME, DEVICE
+from src.config import MODEL_NAME, DEVICE
 
 class WhisperSETypeA(nn.Module):
     """
@@ -30,7 +30,7 @@ class WhisperSETypeA(nn.Module):
         self.pretrained_model.encoder.conv1 = new_conv1
 
     def forward(self, mel, speaker_embedding, tokens):
-        features = torch.cat([mel, speaker_embedding.T], dim=0)
+        features = torch.cat([mel, speaker_embedding.transpose(1, 2)], dim=1)
         return self.pretrained_model(features, tokens)
 
     def __getattr__(self, name):
@@ -50,7 +50,7 @@ class WhisperSETypeB(nn.Module):
 
     def forward(self, mel, speaker_embedding, tokens):
         speaker_features = self.linear(speaker_embedding)
-        return self.pretrained_model(mel + speaker_features.T, tokens)
+        return self.pretrained_model(mel + speaker_features.transpose(1, 2), tokens)
 
     def __getattr__(self, name):
         try:
@@ -72,6 +72,7 @@ class WhisperSETypeC(nn.Module):
     def forward(self, mel, speaker_embedding, tokens):
         embedding_downsampled = self.downsample(speaker_embedding)
         speaker_features = self.linear(embedding_downsampled)
+        # Encoderの出力は(Batch, T_enc, 1280)の形状になるため、speaker_featuresのtranspose不要
         return self.pretrained_model.decoder(tokens, self.pretrained_model.encoder(mel) + speaker_features)
 
     def __getattr__(self, name):
@@ -79,3 +80,20 @@ class WhisperSETypeC(nn.Module):
             return super().__getattr__(name)
         except AttributeError:
             return getattr(self.pretrained_model, name)
+
+
+def set_requires_grad(module: nn.Module, flag: bool) -> None:
+	for p in module.parameters():
+		p.requires_grad = flag
+
+def freeze_all(model: nn.Module) -> None:
+	set_requires_grad(model, False)
+
+def unfreeze_modules(model: nn.Module, names: list[str]) -> None:
+	for name in names:
+		set_requires_grad(model.get_submodule(name), True)
+
+def configure_adapter_training(model: nn.Module, trainable_names: list[str]) -> None:
+	"""全体を止めてから、指定サブモジュールだけ学習可能にする。"""
+	freeze_all(model)
+	unfreeze_modules(model, trainable_names)

@@ -27,12 +27,13 @@ def _session_id(conversation_id: str) -> str:
 
 
 def _conversation_files(cejc_dir: Path, conversation_id: str) -> list[Path]:
-	return [
+	files = [
 		cejc_dir / f"{conversation_id}-luu.csv",
 		cejc_dir / f"{conversation_id}-transUnit.csv",
-		cejc_dir / f"{conversation_id}_mel.pt",
-		cejc_dir / f"{conversation_id}_embeddings.pt",
 	]
+	files.extend(sorted(cejc_dir.glob(f"{conversation_id}_*_mel.pt")))
+	files.extend(sorted(cejc_dir.glob(f"{conversation_id}_*_embeddings.pt")))
+	return files
 
 
 def load_metadata(cejc_dir: Path) -> tuple[dict[str, float], dict[str, list[str]], dict[str, set[str]]]:

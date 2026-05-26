@@ -11,18 +11,16 @@ import pandas as pd
 import jiwer.transforms as tr
 import torch
 
-from config import (
+from src.config import (
+	CHUNK_FRAMES,
+	CHUNK_LENGTH,
 	DATASET_DIR,
 	INPUT_DIR,
+	MEL_SILENCE,
 	PREPROCESS_BATCH_SIZE,
 	AUDIO_LOAD_WORKERS,
 )
-from audio_utils import (
-	SpeakerEmbeddingExtractor,
-	get_logmelspec_from_waveform,
-	load_audio_waveform,
-	release_gpu_memory,
-)
+from src.audio_utils import SpeakerEmbeddingExtractor, get_logmelspec_from_waveform, load_audio_waveform, release_gpu_memory
 
 '''
 CEJC Dataset structure:
@@ -49,12 +47,56 @@ def _conversation_id(audio_file: Path) -> str:
 	return "_".join(audio_file.stem.split("_")[:-1])
 
 
-def _output_paths(audio_file: Path) -> tuple[str, str]:
-	convo_id = _conversation_id(audio_file)
+def _chunk_paths(output_dir: Path, convo_id: str, start_sec: int) -> tuple[Path, Path]:
 	return (
-		os.path.join(INPUT_DIR, f"{convo_id}_mel.pt"),
-		os.path.join(INPUT_DIR, f"{convo_id}_embeddings.pt"),
+		output_dir / f"{convo_id}_{start_sec}_mel.pt",
+		output_dir / f"{convo_id}_{start_sec}_embeddings.pt",
 	)
+
+
+def _legacy_paths(output_dir: Path, convo_id: str) -> tuple[Path, Path]:
+	return (
+		output_dir / f"{convo_id}_mel.pt",
+		output_dir / f"{convo_id}_embeddings.pt",
+	)
+
+
+def _num_chunks(total_frames: int) -> int:
+	return (total_frames + CHUNK_FRAMES - 1) // CHUNK_FRAMES
+
+
+def _slice_and_save_chunks(
+	convo_id: str,
+	mel: torch.Tensor,
+	embeddings: torch.Tensor,
+	output_dir: Path,
+) -> None:
+	"""mel (128, T), embeddings (T, D) を CHUNK_FRAMES ずつ保存する。"""
+	output_dir.mkdir(parents=True, exist_ok=True)
+	total_frames = mel.shape[1]
+	for i in range(_num_chunks(total_frames)):
+		start_sec = i * CHUNK_LENGTH
+		start_frame = i * CHUNK_FRAMES
+		end_frame = start_frame + CHUNK_FRAMES
+
+		if end_frame > mel.shape[1]:
+			pad = end_frame - mel.shape[1]
+			mel_chunk = torch.cat([mel[:, start_frame:], MEL_SILENCE.expand(-1, pad)], dim=1)
+		else:
+			mel_chunk = mel[:, start_frame:end_frame]
+
+		if end_frame > embeddings.shape[0]:
+			pad = end_frame - embeddings.shape[0]
+			emb_chunk = torch.cat(
+				[embeddings[start_frame:, :], embeddings[-1:].expand(pad, -1)],
+				dim=0,
+			)
+		else:
+			emb_chunk = embeddings[start_frame:end_frame, :]
+
+		mel_path, emb_path = _chunk_paths(output_dir, convo_id, start_sec)
+		torch.save(mel_chunk.cpu(), mel_path)
+		torch.save(emb_chunk.cpu(), emb_path)
 
 
 def _iter_target_audio_files() -> Generator[Path, None, None]:
@@ -81,23 +123,65 @@ def _process_one(
 	audio_file: Path,
 	audio: np.ndarray,
 	extractor: SpeakerEmbeddingExtractor,
+	output_dir: Path,
 ) -> None:
-	mel_path, emb_path = _output_paths(audio_file)
+	convo_id = _conversation_id(audio_file)
 
 	mel = get_logmelspec_from_waveform(audio)
 	embeddings = extractor.from_waveform(audio)
-
-	torch.save(mel.cpu(), mel_path)
-	torch.save(embeddings.cpu(), emb_path)
+	_slice_and_save_chunks(convo_id, mel.cpu(), embeddings.cpu(), output_dir)
 	del mel, embeddings
+
+
+def _is_chunk_mel_file(path: Path) -> bool:
+	return re.match(r"^.+_\d+_mel\.pt$", path.name) is not None
+
+
+def _slice_legacy_one(convo_id: str, output_dir: Path, remove_legacy: bool) -> None:
+	legacy_mel_path, legacy_emb_path = _legacy_paths(output_dir, convo_id)
+	if not legacy_mel_path.exists() or not legacy_emb_path.exists():
+		return
+	mel = torch.load(legacy_mel_path, map_location="cpu")
+	embeddings = torch.load(legacy_emb_path, map_location="cpu")
+	_slice_and_save_chunks(convo_id, mel, embeddings, output_dir)
+	if remove_legacy:
+		legacy_mel_path.unlink()
+		legacy_emb_path.unlink()
+
+
+def slice_legacy_tensors(
+	input_dir: str | Path = INPUT_DIR,
+	remove_legacy: bool = True,
+) -> None:
+	"""会話単位の {id}_mel.pt / {id}_embeddings.pt をチャンクファイルに変換する。"""
+	input_dir = Path(input_dir)
+	for mel_path in sorted(input_dir.glob("*_mel.pt")):
+		if _is_chunk_mel_file(mel_path):
+			continue
+		convo_id = mel_path.stem.removesuffix("_mel")
+		_slice_legacy_one(convo_id, input_dir, remove_legacy)
+
+
+def slice_legacy_tensors_in_splits(
+	cejc_dir: str | Path = INPUT_DIR,
+	remove_legacy: bool = True,
+) -> None:
+	"""train / valid / test 各ディレクトリ内の legacy テンソルをチャンク化する。"""
+	cejc_dir = Path(cejc_dir)
+	for split_dir in ("train", "valid", "test"):
+		split_path = cejc_dir / split_dir
+		if split_path.is_dir():
+			slice_legacy_tensors(split_path, remove_legacy=remove_legacy)
 
 
 def preprocess_audio(
 	batch_size: int = PREPROCESS_BATCH_SIZE,
 	skip_existing: bool = True,
 	load_workers: int = AUDIO_LOAD_WORKERS,
+	output_dir: str | Path = INPUT_DIR,
 ) -> None:
-	os.makedirs(INPUT_DIR, exist_ok=True)
+	output_dir = Path(output_dir)
+	output_dir.mkdir(parents=True, exist_ok=True)
 	audio_files = list(_iter_target_audio_files())
 	extractor = SpeakerEmbeddingExtractor()
 
@@ -107,9 +191,14 @@ def preprocess_audio(
 
 			to_process: list[Path] = []
 			for audio_file in batch:
+				convo_id = _conversation_id(audio_file)
 				if skip_existing:
-					mel_path, emb_path = _output_paths(audio_file)
-					if os.path.exists(mel_path) and os.path.exists(emb_path):
+					first_mel, first_emb = _chunk_paths(output_dir, convo_id, 0)
+					if first_mel.exists() and first_emb.exists():
+						continue
+					legacy_mel, legacy_emb = _legacy_paths(output_dir, convo_id)
+					if legacy_mel.exists() and legacy_emb.exists():
+						_slice_legacy_one(convo_id, output_dir, remove_legacy=True)
 						continue
 				to_process.append(audio_file)
 
@@ -119,7 +208,7 @@ def preprocess_audio(
 			paths = [str(f) for f in to_process]
 			waveforms = _load_audio_batch(paths, load_workers)
 			for audio_file, audio in zip(to_process, waveforms, strict=True):
-				_process_one(audio_file, audio, extractor)
+				_process_one(audio_file, audio, extractor, output_dir)
 				del audio
 
 			release_gpu_memory()
@@ -308,9 +397,15 @@ def normalize_csv_files() -> None:
 	for csv_file in Path(INPUT_DIR).rglob("*.csv"):
 		normalize_csv_file(csv_file)
 
+def fillna_csv_files() -> None:
+	for csv_file in Path(INPUT_DIR).rglob("*.csv"):
+		df = pd.read_csv(csv_file)
+		df['text'] = df['text'].fillna("")
+		df.to_csv(csv_file, index=False)
 
 if __name__ == "__main__":
-	copy_csv_files()
+	# copy_csv_files()
 	# copy_csv_files_from_split()
 	# preprocess_audio(skip_existing=True)
-	normalize_csv_files()
+	# normalize_csv_files()
+	fillna_csv_files()

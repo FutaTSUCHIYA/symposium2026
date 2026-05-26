@@ -7,14 +7,7 @@ import whisper
 from pyannote.audio import Model, Inference
 from whisper.audio import SAMPLE_RATE
 
-from config import (
-	DEVICE,
-	WINDOW_SIZE,
-	HOP_SIZE,
-	OFFSET,
-	N_MELS,
-	EMBEDDING_INFERENCE_BATCH_SIZE,
-)
+from src.config import DEVICE, WINDOW_SIZE, HOP_SIZE, OFFSET, N_MELS, EMBEDDING_INFERENCE_BATCH_SIZE
 
 
 def load_audio_waveform(audio_path: str) -> np.ndarray:

@@ -1,9 +1,9 @@
 import torch
 import whisper
 
-from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, EPOCHS, NUM_WORKERS, PATIENCE
+from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, EPOCHS, NUM_WORKERS, PATIENCE, TRAINABLE_BY_TYPE
 from src.dataset import get_dataloaders
-from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC
+from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, configure_adapter_training
 from src.trainer import train_epoch, val_epoch, loss_curve
 
 def train(type: str):    
@@ -18,17 +18,19 @@ def train(type: str):
         model = WhisperSETypeC().to(DEVICE)
     else:
         raise ValueError(f"Only 'A', 'B', or 'C' are allowed for type")
-
-    criterion = torch.nn.CrossEntropyLoss(ignore_index=-100)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5)
+    
+    configure_adapter_training(model, TRAINABLE_BY_TYPE[type])
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable, lr=1e-5)
     scheduler = torch.optim.lr_scheduler.LinearLR(optimizer)
+    criterion = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
     train_losses = []
     val_losses = []
     best_loss = float('inf')
     patience_counter = 0
     for epoch in range(EPOCHS):
-        train_loss = train_epoch(model, train_loader, optimizer, scheduler, criterion, DEVICE)
+        train_loss = train_epoch(model, train_loader, optimizer, scheduler, criterion, trainable, DEVICE)
         val_loss = val_epoch(model, val_loader, criterion, DEVICE)
         train_losses.append(train_loss)
         val_losses.append(val_loss)
@@ -48,4 +50,4 @@ def train(type: str):
     return
 
 if __name__ == "__main__":
-    train(type="C")
+    train(type="B")
