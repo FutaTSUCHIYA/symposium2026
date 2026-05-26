@@ -6,10 +6,27 @@ DATASET_DIR = "/db/CEJC/data"
 INPUT_DIR = "./data/input/CEJC"
 OUTPUT_DIR = "./data/output/CEJC"
 
+# 使用するラベルファイルの種類（"luu" or "transUnit"）
+CSV_TYPE = "transUnit"
+
 # 話者埋め込みのウィンドウ幅とホップサイズ
 WINDOW_SIZE = 0.5
 HOP_SIZE = 0.01
+# 話者埋め込みにパディングするフレーム数（前:OFFSET, 後:OFFSET-1）
+OFFSET = int(WINDOW_SIZE / HOP_SIZE / 2)
+
+# 前処理: ファイル単位のバッチサイズ / pyannote内部チャンクのバッチサイズ / 音声読み込み並列数
+PREPROCESS_BATCH_SIZE = 16
+EMBEDDING_INFERENCE_BATCH_SIZE = 64
+AUDIO_LOAD_WORKERS = 8
 
 # 使用するWhisperの事前学習済みモデル
 MODEL_NAME = "large-v3"
 N_MELS = 128
+# Whisperの入力長（秒）
+CHUNK_LENGTH = 30
+# Whisperのフレームレート（1秒あたりのフレーム数）
+FRAMES_PER_SECOND = 100
+
+WITH_TIMESTAMP_TOKENS = True
+WITH_SPEAKER_TOKENS = True
