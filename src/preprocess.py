@@ -1,9 +1,14 @@
 import os
+import re
+from typing import List
+import unicodedata
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from typing import Generator
 from pathlib import Path
 import numpy as np
+import pandas as pd
+import jiwer.transforms as tr
 import torch
 
 from config import (
@@ -122,7 +127,6 @@ def preprocess_audio(
 		del extractor
 		release_gpu_memory()
 
-
 def copy_csv_files() -> None:
 	for speaker_dir in Path(DATASET_DIR).glob("*"):
 		if not speaker_dir.is_dir():
@@ -132,13 +136,181 @@ def copy_csv_files() -> None:
 				continue
 			for csv_file in conversation_dir.glob("*.csv"):
 				if csv_file.name.endswith("-luu.csv"):
-					convo_id = csv_file.stem.split("-")[0]
-					shutil.copy(csv_file, os.path.join(INPUT_DIR, f"{convo_id}-luu.csv"))
+					shutil.copy(csv_file, os.path.join(INPUT_DIR, csv_file.name))
 				elif csv_file.name.endswith("-transUnit.csv"):
-					convo_id = csv_file.stem.split("-")[0]
-					shutil.copy(csv_file, os.path.join(INPUT_DIR, f"{convo_id}-transUnit.csv"))
+					shutil.copy(csv_file, os.path.join(INPUT_DIR, csv_file.name))
+
+def copy_csv_files_from_split() -> None:
+	"""
+	Splitsと対応する会話CSVのみをINPUT_DIRにコピーする。
+	cejc_split.jsonを参照してtrain/valid/testごとにINPUT_DIR/{split}/に格納。
+	"""
+	import json
+
+	split_json_path = Path("data/input/CEJC/cejc_split.json")
+	with open(split_json_path, "r", encoding="utf-8") as f:
+		cejc_split = json.load(f)
+
+	for split in ["train", "valid", "test"]:
+		split_info = cejc_split["splits"][split]
+		conversations = split_info.get("conversations", [])
+		out_split_dir = Path(INPUT_DIR) / split
+		out_split_dir.mkdir(parents=True, exist_ok=True)
+
+		for convo_id in conversations:
+			# 探索パス例: {DATASET_DIR}/Cxxx/Cxxx_xxx/Cxxx_xxx-*-transUnit.csv など
+			csv_candidates = list(Path(DATASET_DIR).glob(f"C*/{convo_id}/*{convo_id}-*.csv"))
+			if not csv_candidates:
+				continue
+			for csv_file in csv_candidates:
+				out_name = csv_file.name
+				out_path = out_split_dir / out_name
+				shutil.copy(csv_file, out_path)
+
+
+def _sub_innermost(s: str, pattern: str, repl) -> str:
+	"""ネストした (…) があるとき、内側のタグから順に置換する。"""
+	prev = None
+	while prev != s:
+		prev = s
+		s = re.sub(pattern, repl, s)
+	return s
+
+
+def _remove_paren_tag(s: str, letters: str) -> str:
+	"""(X …) を削除。letters はタグ1文字の集合（例: "DFI"）。"""
+	escaped = re.escape(letters)
+	return _sub_innermost(s, rf"\([{escaped}] [^()]*\)", "")
+
+
+def _extract_paren_tag(s: str, letters: str) -> str:
+	"""(X …) の内側だけ残す。letters はタグ1文字の集合。"""
+	escaped = re.escape(letters)
+	return _sub_innermost(s, rf"\([{escaped}] ([^()]*)\)", r"\1")
+
+
+def _poptag_lcsmox(match: re.Match[str]) -> str:
+	content = match.group(2)
+	return content.strip() if content is not None else ""
+
+
+class RemovePunctuation(tr.AbstractTransform):
+	"""
+	Whisperにおいてよく出力される記号(、。?)の除去を行うtransformクラス
+	"""
+	def process_string(self, s: str):
+		return re.sub(r"[、。?]", "", s)
+	
+	def process_list(self, inp: List[str]):
+		return [re.sub(r"[、。?]", "", s) for s in inp]
+
+class NFKC(tr.AbstractTransform):
+	"""
+	NFKC変換を行うtransformクラス
+	"""
+	def process_string(self, s: str):
+		return unicodedata.normalize('NFKC', s)
+	
+	def process_list(self, inp: List[str]):
+		return [unicodedata.normalize('NFKC', s) for s in inp]
+
+class RemoveTag(tr.AbstractTransform):
+	"""
+	不要なタグを削除するtransformクラス
+	例) : % + @ (＃ B R .) <>
+	タグの用例は https://www2.ninjal.ac.jp/conversation/cejc/transcript.html を参照
+	"""
+	def process_string(self, s: str):
+		s = re.sub(r':', '', s)
+		s = re.sub(r'%', '', s)
+		s = re.sub(r'\+', '', s)
+		s = re.sub(r'@.*', '', s)
+		s = re.sub(r'＃+', '', s)
+		s = _remove_paren_tag(s, "BR")
+		s = _sub_innermost(s, r'\(\d+\.\d+\)', '')
+		s = re.sub(r'<[^>]*>', '', s)
+		return s
+	
+	def process_list(self, inp: List[str]):
+		return [self.process_string(s) for s in inp]
+
+class FillerSkip(tr.AbstractTransform):
+	"""
+	(F あー)などのフィラーを除外するtransformクラス
+	タグの用例は https://www2.ninjal.ac.jp/conversation/cejc/transcript.html を参照
+	"""
+	def process_string(self, s: str):
+		return _remove_paren_tag(s, "DFI")
+	
+	def process_list(self, inp: List[str]):
+		return [self.process_string(s) for s in inp]
+
+class FillerInclude(tr.AbstractTransform):
+	"""
+	(F あー)などのフィラーを含めるtransformクラス
+	タグの用例は https://www2.ninjal.ac.jp/conversation/cejc/transcript.html を参照
+	"""
+	def process_string(self, s: str):
+		return _extract_paren_tag(s, "DFI")
+	
+	def process_list(self, inp: List[str]):
+		return [self.process_string(s) for s in inp]
+
+class PopTag(tr.AbstractTransform):
+	"""
+	タグの中身を取り出すtransformクラス
+	タグの用例は https://www2.ninjal.ac.jp/conversation/cejc/transcript.html を参照
+	"""
+	def process_string(self, s: str):
+		# パイプ付きタグは内側から処理（右側・左側の採用ルールは CEJC 凡例に準拠）
+		s = _sub_innermost(s, r'\([WK] [^()|]*\|([^()]*)\)', r'\1')
+		s = _sub_innermost(s, r'\([YG] ([^()|]*)\|[^()]*\)', r'\1')
+		s = _sub_innermost(s, r'\([U] ([^()/]*)(?:/[^()]*)?\)', r'\1')
+		s = _sub_innermost(s, r'\(([LCSMOX])(?: ([^()]*))?\)', _poptag_lcsmox)
+		return s
+	
+	def process_list(self, inp: List[str]):
+		return [self.process_string(s) for s in inp]
+
+FILLER_SKIP = tr.Compose(
+	[
+		tr.Strip(),
+		RemoveTag(),
+		FillerSkip(),
+		PopTag(),
+		RemovePunctuation(),
+		NFKC(),
+		tr.Strip(),
+	]
+)
+
+FILLER_INCLUDE = tr.Compose(
+	[
+		tr.Strip(),
+		RemoveTag(),
+		FillerInclude(),
+		PopTag(),
+		RemovePunctuation(),
+		NFKC(),
+		tr.Strip(),
+	]
+)
+
+
+def normalize_csv_file(csv_file: Path) -> None:
+	# Shift-JIS で開き、UTF-8 で保存
+	df = pd.read_csv(csv_file, encoding="cp932")
+	df['text'] = FILLER_SKIP(df['text'].tolist())
+	df['text'] = df['text'].fillna("")
+	df.to_csv(csv_file, index=False, encoding="utf-8")
+
+def normalize_csv_files() -> None:
+	for csv_file in Path(INPUT_DIR).rglob("*.csv"):
+		normalize_csv_file(csv_file)
 
 
 if __name__ == "__main__":
-    # copy_csv_files()
-    preprocess_audio(skip_existing=False)
+	copy_csv_files()
+	# copy_csv_files_from_split()
+	# preprocess_audio(skip_existing=True)
+	normalize_csv_files()

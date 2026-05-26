@@ -150,7 +150,7 @@ def main() -> None:
 	parser.add_argument(
 		"--manifest",
 		type=Path,
-		default=Path("data/cejc_split.json"),
+		default=Path("data/input/CEJC/cejc_split.json"),
 		help="分割結果の JSON 出力先",
 	)
 	parser.add_argument("--dry-run", action="store_true", help="ファイルを移動せずマニフェストのみ生成")
