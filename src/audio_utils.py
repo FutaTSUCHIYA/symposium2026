@@ -1,7 +1,6 @@
 import gc
 from concurrent.futures import ThreadPoolExecutor
 from typing import Union
-
 import numpy as np
 import torch
 import whisper
@@ -61,7 +60,7 @@ class SpeakerEmbeddingExtractor:
 		waveform, sample_rate = self.inference.model.audio(file)
 		output = self.inference.slide(waveform, sample_rate, hook=None)
 		embeddings = torch.from_numpy(output.data)
-		embeddings = torch.cat([embeddings[:1].expand(OFFSET, -1), embeddings, embeddings[-1:].expand(OFFSET-1, -1)], dim=0)
+		embeddings = torch.cat([embeddings[:1].expand(OFFSET, -1), embeddings, embeddings[-1:].expand(OFFSET - 1, -1)], dim=0)
 		return embeddings
 
 	@torch.inference_mode()

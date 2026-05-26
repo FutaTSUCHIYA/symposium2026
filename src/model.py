@@ -30,7 +30,7 @@ class WhisperSETypeA(nn.Module):
         self.pretrained_model.encoder.conv1 = new_conv1
 
     def forward(self, mel, speaker_embedding, tokens):
-        features = torch.cat([mel, speaker_embedding], dim=1)
+        features = torch.cat([mel, speaker_embedding.T], dim=0)
         return self.pretrained_model(features, tokens)
 
     def __getattr__(self, name):
@@ -50,7 +50,7 @@ class WhisperSETypeB(nn.Module):
 
     def forward(self, mel, speaker_embedding, tokens):
         speaker_features = self.linear(speaker_embedding)
-        return self.pretrained_model(mel + speaker_features, tokens)
+        return self.pretrained_model(mel + speaker_features.T, tokens)
 
     def __getattr__(self, name):
         try:
@@ -61,14 +61,17 @@ class WhisperSETypeB(nn.Module):
 class WhisperSETypeC(nn.Module):
     """
     256次元Speaker Embeddingを線形層で1280次元に変換し、Whisper Encoderの出力に加算するモデル
+    Whisper Encoderの出力はconv2のstride=2で時間方向にダウンサンプリングされているため、Speaker Embeddingを加算する際にも同様にダウンサンプリングする必要がある
     """
     def __init__(self, model_name=MODEL_NAME, device=DEVICE):
         super().__init__()
         self.pretrained_model = whisper.load_model(model_name, device=device)
+        self.downsample = nn.Conv1d(256, 256, kernel_size=3, stride=2, padding=1)
         self.linear = nn.Linear(256, 1280, device=device)
 
     def forward(self, mel, speaker_embedding, tokens):
-        speaker_features = self.linear(speaker_embedding)
+        embedding_downsampled = self.downsample(speaker_embedding)
+        speaker_features = self.linear(embedding_downsampled)
         return self.pretrained_model.decoder(tokens, self.pretrained_model.encoder(mel) + speaker_features)
 
     def __getattr__(self, name):

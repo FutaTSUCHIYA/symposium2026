@@ -1,8 +1,8 @@
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from typing import Generator
 from pathlib import Path
-
 import numpy as np
 import torch
 
@@ -52,7 +52,7 @@ def _output_paths(audio_file: Path) -> tuple[str, str]:
 	)
 
 
-def _iter_target_audio_files():
+def _iter_target_audio_files() -> Generator[Path, None, None]:
 	for speaker_dir in sorted(Path(DATASET_DIR).glob("*")):
 		if not speaker_dir.is_dir():
 			continue
@@ -91,7 +91,7 @@ def preprocess_audio(
 	batch_size: int = PREPROCESS_BATCH_SIZE,
 	skip_existing: bool = True,
 	load_workers: int = AUDIO_LOAD_WORKERS,
-):
+) -> None:
 	os.makedirs(INPUT_DIR, exist_ok=True)
 	audio_files = list(_iter_target_audio_files())
 	extractor = SpeakerEmbeddingExtractor()
@@ -123,7 +123,7 @@ def preprocess_audio(
 		release_gpu_memory()
 
 
-def copy_csv_files():
+def copy_csv_files() -> None:
 	for speaker_dir in Path(DATASET_DIR).glob("*"):
 		if not speaker_dir.is_dir():
 			continue

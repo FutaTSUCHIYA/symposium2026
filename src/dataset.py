@@ -2,14 +2,15 @@ import re
 from pathlib import Path
 import pandas as pd
 import torch
-from torch.utils.data import Dataset
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import Dataset, DataLoader
 from whisper.tokenizer import get_tokenizer
 
-from config import INPUT_DIR, CSV_TYPE, CHUNK_LENGTH, FRAMES_PER_SECOND, WITH_TIMESTAMP_TOKENS, WITH_SPEAKER_TOKENS
+from config import BATCH_SIZE, NUM_WORKERS, CSV_TYPE, CHUNK_LENGTH, FRAMES_PER_SECOND, MEL_SILENCE, WITH_TIMESTAMP_TOKENS, WITH_SPEAKER_TOKENS
 
 class CEJCDataset(Dataset):
-    def __init__(self):
-        self.data_dir = Path(INPUT_DIR)
+    def __init__(self, data_dir: str | Path = "./data/input/CEJC"):
+        self.data_dir = Path(data_dir)
         self.tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
         self.window_size = CHUNK_LENGTH
         self.frames_per_sec = FRAMES_PER_SECOND
@@ -55,6 +56,12 @@ class CEJCDataset(Dataset):
         return len(self.chunks)
 
     def __getitem__(self, idx):
+        """
+        Returns:
+            mel_chunked: torch.Tensor
+            embeddings_chunked: torch.Tensor
+            labels_tensor: torch.Tensor
+        """
         chunk = self.chunks[idx]
         
         # 1. 音声特徴量のスライス
@@ -62,8 +69,14 @@ class CEJCDataset(Dataset):
         embeddings = torch.load(chunk["embeddings_path"], map_location="cpu")   # (T, 256)
         start_frame = int(chunk["start_sec"] * self.frames_per_sec)
         end_frame = int(chunk["end_sec"] * self.frames_per_sec)
-        mel_chunked = mel[:, start_frame:end_frame]
-        embeddings_chunked = embeddings[start_frame:end_frame, :]
+        if end_frame > mel.shape[1]:
+            mel_chunked = torch.cat([mel[:, start_frame:], MEL_SILENCE.expand(-1, end_frame - mel.shape[1])], dim=1)
+        else:
+            mel_chunked = mel[:, start_frame:end_frame]
+        if end_frame > embeddings.shape[0]:
+            embeddings_chunked = torch.cat([embeddings[start_frame:, :], embeddings[-1:].expand(end_frame - embeddings.shape[0], -1)], dim=0)
+        else:
+            embeddings_chunked = embeddings[start_frame:end_frame, :]
 
         full_tokens = [
             self.tokenizer.sot,
@@ -119,3 +132,47 @@ class CEJCDataset(Dataset):
         labels_tensor = torch.tensor(full_tokens, dtype=torch.long)
         
         return mel_chunked, embeddings_chunked, labels_tensor
+
+def collate_fn(batch: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    batch: Dataset.__getitem__ の出力が Batchサイズ分詰まったリスト
+    """
+    mel_chunks = [item[0] for item in batch]
+    embeddings_chunks = [item[1] for item in batch]
+    labels = [item[2] for item in batch]
+    
+    # 1. 入力特徴は最初から 3000 フレームで揃っているので普通にスタック
+    # 形状: (Batch, N_MELS, 3000)
+    mel_chunks_batch = torch.stack(mel_chunks, dim=0)
+    # 形状: (Batch, 3000, 256)
+    embeddings_chunks_batch = torch.stack(embeddings_chunks, dim=0)
+    
+    # 2. ラベル（トークン）は長さが違うので、パディングして形状を揃える
+    # pad_value は通常 -100（PyTorchのCrossEntropyLossが自動無視してくれる値）
+    # または Whisperの pad_token_id を使用します
+    labels_batch = pad_sequence(labels, batch_first=True, padding_value=-100)
+    
+    return mel_chunks_batch, embeddings_chunks_batch, labels_batch
+
+def get_dataloaders(
+    input_dir: str | Path = "./data/input/CEJC/train",
+    batch_size=BATCH_SIZE,
+    num_workers=NUM_WORKERS,
+) -> tuple[DataLoader, DataLoader]:
+    dataset = CEJCDataset(input_dir)
+
+    # 訓練かそれ以外かでシャッフルを切り替える
+    # フォルダ名に 'train' が含まれていたらシャッフルする、という賢い仕様
+    is_train = "train" in str(input_dir).lower()
+
+    # DataLoaderの作成
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=is_train,           # 訓練データはシャッフル
+        collate_fn=collate_fn,      # ラベルをパディング
+        num_workers=num_workers,    # バックグラウンドで高速ロード（環境に合わせて調整）
+        pin_memory=True             # GPUへのデータ転送を高速化
+    )
+    
+    return loader
