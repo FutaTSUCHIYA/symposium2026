@@ -30,21 +30,21 @@ def train_epoch(model, dataloader, optimizer, scheduler, criterion, trainable_pa
         # 勾配のリセット
         optimizer.zero_grad(set_to_none=True)
         
-        with torch.autocast(device_type=device, dtype=torch.bfloat16):
-            # 順伝播（Forward）
-            outputs = model(mel_chunks, embeddings_chunks, dec_input) # 出力形状: (Batch, トークン長-1, 語彙数)
-            # Lossの計算のために形状をフラットにする
-            # CrossEntropyLossは (要素数, クラス数) の形を受け取るため
-            loss = criterion(
-                outputs.reshape(-1, outputs.size(-1)), 
-                dec_target.reshape(-1)
-            )
-            # 逆伝播（Backward）
-            loss.backward()
-            # グラディエントクリッピング（勾配爆発を防ぐお守り）
-            torch.nn.utils.clip_grad_norm_(trainable_parameters, max_norm=1.0)
-            # パラメータの更新
-            optimizer.step()
+        # with torch.autocast(device_type=str(device), dtype=torch.bfloat16):
+        # 順伝播（Forward）
+        outputs = model(mel_chunks, embeddings_chunks, dec_input) # 出力形状: (Batch, トークン長-1, 語彙数)
+        # Lossの計算のために形状をフラットにする
+        # CrossEntropyLossは (要素数, クラス数) の形を受け取るため
+        loss = criterion(
+            outputs.reshape(-1, outputs.size(-1)), 
+            dec_target.reshape(-1)
+        )
+        # 逆伝播（Backward）
+        loss.backward()
+        # グラディエントクリッピング（勾配爆発を防ぐお守り）
+        torch.nn.utils.clip_grad_norm_(trainable_parameters, max_norm=1.0)
+        # パラメータの更新
+        optimizer.step()
 
         scheduler.step()
         
@@ -58,7 +58,7 @@ def val_epoch(model, dataloader, criterion, device=DEVICE):
     total_loss = 0
     
     progress_bar = tqdm(dataloader, desc="Validating")
-    with torch.no_grad():
+    with torch.inference_mode():
         for batch_idx, (mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
             mel_chunks = mel_chunks.to(device)
             embeddings_chunks = embeddings_chunks.to(device)

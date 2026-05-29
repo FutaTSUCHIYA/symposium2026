@@ -3,24 +3,23 @@ import re
 from typing import List
 import unicodedata
 import shutil
+import json
 from concurrent.futures import ThreadPoolExecutor
-from typing import Generator
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import jiwer.transforms as tr
 import torch
+import soundfile as sf
+from queue import Queue
 
 from src.config import (
-	CHUNK_FRAMES,
 	CHUNK_LENGTH,
 	DATASET_DIR,
 	INPUT_DIR,
-	MEL_SILENCE,
-	PREPROCESS_BATCH_SIZE,
-	AUDIO_LOAD_WORKERS,
+	SAMPLE_RATE,
 )
-from src.audio_utils import SpeakerEmbeddingExtractor, get_logmelspec_from_waveform, load_audio_waveform, release_gpu_memory
+from src.audio_utils import SpeakerEmbeddingExtractor, get_logmelspec_from_waveform, release_gpu_memory
 
 '''
 CEJC Dataset structure:
@@ -39,67 +38,16 @@ DATASET_DIR/
 *IC0A, IC0Bはステレオだが、whisper.load_audioもpyannote/wespeaker-voxceleb-resnet34-LMも内部でモノラル化が行われるため、そのまま渡してよい。
 '''
 
-IC0A_SUFFIX = "_IC0A.wav"
-IC0B_SUFFIX = "_IC0B.wav"
-
 
 def _conversation_id(audio_file: Path) -> str:
 	return "_".join(audio_file.stem.split("_")[:-1])
 
-
-def _chunk_paths(output_dir: Path, convo_id: str, start_sec: int) -> tuple[Path, Path]:
-	return (
-		output_dir / f"{convo_id}_{start_sec}_mel.pt",
-		output_dir / f"{convo_id}_{start_sec}_embeddings.pt",
-	)
-
-
-def _legacy_paths(output_dir: Path, convo_id: str) -> tuple[Path, Path]:
-	return (
-		output_dir / f"{convo_id}_mel.pt",
-		output_dir / f"{convo_id}_embeddings.pt",
-	)
-
-
-def _num_chunks(total_frames: int) -> int:
-	return (total_frames + CHUNK_FRAMES - 1) // CHUNK_FRAMES
-
-
-def _slice_and_save_chunks(
-	convo_id: str,
-	mel: torch.Tensor,
-	embeddings: torch.Tensor,
-	output_dir: Path,
-) -> None:
-	"""mel (128, T), embeddings (T, D) を CHUNK_FRAMES ずつ保存する。"""
-	output_dir.mkdir(parents=True, exist_ok=True)
-	total_frames = mel.shape[1]
-	for i in range(_num_chunks(total_frames)):
-		start_sec = i * CHUNK_LENGTH
-		start_frame = i * CHUNK_FRAMES
-		end_frame = start_frame + CHUNK_FRAMES
-
-		if end_frame > mel.shape[1]:
-			pad = end_frame - mel.shape[1]
-			mel_chunk = torch.cat([mel[:, start_frame:], MEL_SILENCE.expand(-1, pad)], dim=1)
-		else:
-			mel_chunk = mel[:, start_frame:end_frame]
-
-		if end_frame > embeddings.shape[0]:
-			pad = end_frame - embeddings.shape[0]
-			emb_chunk = torch.cat(
-				[embeddings[start_frame:, :], embeddings[-1:].expand(pad, -1)],
-				dim=0,
-			)
-		else:
-			emb_chunk = embeddings[start_frame:end_frame, :]
-
-		mel_path, emb_path = _chunk_paths(output_dir, convo_id, start_sec)
-		torch.save(mel_chunk.cpu(), mel_path)
-		torch.save(emb_chunk.cpu(), emb_path)
-
-
-def _iter_target_audio_files() -> Generator[Path, None, None]:
+def audio_path_dict() -> dict[str, Path]:
+	"""
+	DATASET_DIRを探索し、必要な音声ファイルのパスを辞書として返す。
+	キーは conversation_id、値は audio_file のパス。
+	"""
+	audio_path_dict = {}
 	for speaker_dir in sorted(Path(DATASET_DIR).glob("*")):
 		if not speaker_dir.is_dir():
 			continue
@@ -107,116 +55,28 @@ def _iter_target_audio_files() -> Generator[Path, None, None]:
 			if not conversation_dir.is_dir():
 				continue
 			for audio_file in sorted(conversation_dir.glob("*.wav")):
-				name = audio_file.name
-				if name.endswith(IC0A_SUFFIX) or name.endswith(IC0B_SUFFIX):
-					yield audio_file
+				if audio_file.name.endswith("_IC0A.wav") or audio_file.name.endswith("_IC0B.wav"):
+					conversation_id = _conversation_id(audio_file)
+					audio_path_dict[conversation_id] = audio_file
+	return audio_path_dict
 
+def split_from_conversation_id(conversation_id: str) -> str | None:
+	"""
+	jsonファイルを探索し、conversation_idが含まれるsplit(train/valid/test)を返す。
+	"""
+	split_json_path = f"{INPUT_DIR}/cejc_split.json"
+	with open(split_json_path, "r", encoding="utf-8") as f:
+		cejc_split = json.load(f)
+	for split in ["train", "valid", "test"]:
+		if conversation_id in cejc_split["splits"][split]["conversations"]:
+			return split
+	return None
 
-def _load_audio_batch(paths: list[str], workers: int) -> list[np.ndarray]:
-	if len(paths) == 1:
-		return [load_audio_waveform(paths[0])]
-	with ThreadPoolExecutor(max_workers=min(workers, len(paths))) as executor:
-		return list(executor.map(load_audio_waveform, paths))
-
-
-def _process_one(
-	audio_file: Path,
-	audio: np.ndarray,
-	extractor: SpeakerEmbeddingExtractor,
-	output_dir: Path,
-) -> None:
-	convo_id = _conversation_id(audio_file)
-
-	mel = get_logmelspec_from_waveform(audio)
-	embeddings = extractor.from_waveform(audio)
-	_slice_and_save_chunks(convo_id, mel.cpu(), embeddings.cpu(), output_dir)
-	del mel, embeddings
-
-
-def _is_chunk_mel_file(path: Path) -> bool:
-	return re.match(r"^.+_\d+_mel\.pt$", path.name) is not None
-
-
-def _slice_legacy_one(convo_id: str, output_dir: Path, remove_legacy: bool) -> None:
-	legacy_mel_path, legacy_emb_path = _legacy_paths(output_dir, convo_id)
-	if not legacy_mel_path.exists() or not legacy_emb_path.exists():
-		return
-	mel = torch.load(legacy_mel_path, map_location="cpu")
-	embeddings = torch.load(legacy_emb_path, map_location="cpu")
-	_slice_and_save_chunks(convo_id, mel, embeddings, output_dir)
-	if remove_legacy:
-		legacy_mel_path.unlink()
-		legacy_emb_path.unlink()
-
-
-def slice_legacy_tensors(
-	input_dir: str | Path = INPUT_DIR,
-	remove_legacy: bool = True,
-) -> None:
-	"""会話単位の {id}_mel.pt / {id}_embeddings.pt をチャンクファイルに変換する。"""
-	input_dir = Path(input_dir)
-	for mel_path in sorted(input_dir.glob("*_mel.pt")):
-		if _is_chunk_mel_file(mel_path):
-			continue
-		convo_id = mel_path.stem.removesuffix("_mel")
-		_slice_legacy_one(convo_id, input_dir, remove_legacy)
-
-
-def slice_legacy_tensors_in_splits(
-	cejc_dir: str | Path = INPUT_DIR,
-	remove_legacy: bool = True,
-) -> None:
-	"""train / valid / test 各ディレクトリ内の legacy テンソルをチャンク化する。"""
-	cejc_dir = Path(cejc_dir)
-	for split_dir in ("train", "valid", "test"):
-		split_path = cejc_dir / split_dir
-		if split_path.is_dir():
-			slice_legacy_tensors(split_path, remove_legacy=remove_legacy)
-
-
-def preprocess_audio(
-	batch_size: int = PREPROCESS_BATCH_SIZE,
-	skip_existing: bool = True,
-	load_workers: int = AUDIO_LOAD_WORKERS,
-	output_dir: str | Path = INPUT_DIR,
-) -> None:
-	output_dir = Path(output_dir)
-	output_dir.mkdir(parents=True, exist_ok=True)
-	audio_files = list(_iter_target_audio_files())
-	extractor = SpeakerEmbeddingExtractor()
-
-	try:
-		for batch_start in range(0, len(audio_files), batch_size):
-			batch = audio_files[batch_start : batch_start + batch_size]
-
-			to_process: list[Path] = []
-			for audio_file in batch:
-				convo_id = _conversation_id(audio_file)
-				if skip_existing:
-					first_mel, first_emb = _chunk_paths(output_dir, convo_id, 0)
-					if first_mel.exists() and first_emb.exists():
-						continue
-					legacy_mel, legacy_emb = _legacy_paths(output_dir, convo_id)
-					if legacy_mel.exists() and legacy_emb.exists():
-						_slice_legacy_one(convo_id, output_dir, remove_legacy=True)
-						continue
-				to_process.append(audio_file)
-
-			if not to_process:
-				continue
-
-			paths = [str(f) for f in to_process]
-			waveforms = _load_audio_batch(paths, load_workers)
-			for audio_file, audio in zip(to_process, waveforms, strict=True):
-				_process_one(audio_file, audio, extractor, output_dir)
-				del audio
-
-			release_gpu_memory()
-	finally:
-		del extractor
-		release_gpu_memory()
 
 def copy_csv_files() -> None:
+	"""
+	DATASET_DIR内のすべての luu.csv と transUnit.csv をINPUT_DIRにコピーする。(splitなし)
+	"""
 	for speaker_dir in Path(DATASET_DIR).glob("*"):
 		if not speaker_dir.is_dir():
 			continue
@@ -403,9 +263,32 @@ def fillna_csv_files() -> None:
 		df['text'] = df['text'].fillna("")
 		df.to_csv(csv_file, index=False)
 
+
 if __name__ == "__main__":
-	# copy_csv_files()
-	# copy_csv_files_from_split()
-	# preprocess_audio(skip_existing=True)
-	# normalize_csv_files()
-	fillna_csv_files()
+	audio_path_dict = audio_path_dict()
+	extractor = SpeakerEmbeddingExtractor()
+	chunk_samples = CHUNK_LENGTH * SAMPLE_RATE
+	for conversation_id, audio_file in audio_path_dict.items():
+		split = split_from_conversation_id(conversation_id)
+		if split is None:
+			raise ValueError(f"Conversation ID not found: {conversation_id}")
+		start = 0
+		n_read = chunk_samples
+		while n_read == chunk_samples:
+			start_sec = int(start / SAMPLE_RATE)
+			if Path(f"./data/input/CEJC/{split}/{conversation_id}_{start_sec}_mel.pt").exists():
+				start += chunk_samples
+				continue
+			audio, sr = sf.read(audio_file, start=start, frames=chunk_samples, dtype="float32")
+			if sr != SAMPLE_RATE:
+				raise ValueError(f"Sample rate mismatch: {sr} != {SAMPLE_RATE}")
+			n_read = len(audio)
+			if audio.ndim == 2:
+				audio = np.mean(audio, axis=1)
+			if n_read < chunk_samples:
+				audio = np.pad(audio, (0, chunk_samples - n_read), mode="constant", constant_values=0.0)
+			mel = get_logmelspec_from_waveform(audio)
+			embeddings = extractor.from_waveform(audio, sr)
+			torch.save(mel.cpu(), f"./data/input/CEJC/{split}/{conversation_id}_{start_sec}_mel.pt")
+			torch.save(embeddings.cpu(), f"./data/input/CEJC/{split}/{conversation_id}_{start_sec}_embeddings.pt")
+			start += chunk_samples

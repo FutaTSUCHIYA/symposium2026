@@ -11,12 +11,70 @@ from src.config import (
 	NUM_WORKERS,
 	CSV_TYPE,
 	CHUNK_LENGTH,
+	N_TEXT_CTX,
 	WITH_TIMESTAMP_TOKENS,
 	WITH_SPEAKER_TOKENS,
 )
 
-_CHUNK_MEL_RE = re.compile(r"^(.+)_(\d+)_mel\.pt$")
+_CHUNK_MEL_RE = re.compile(r"^([A-Z]\d+_\d+[a-z]?)_(\d+)_mel\.pt$")
 
+def _build_full_tokens(entries: list[dict], start_sec: int) -> list[int]:
+	tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
+	full_tokens = [
+		tokenizer.sot,
+		tokenizer.special_tokens["<|ja|>"],
+		tokenizer.transcribe,
+	]
+	if WITH_TIMESTAMP_TOKENS:
+		ts_begin = tokenizer.timestamp_begin
+		chunk_start = start_sec
+		prev_start_id = -1
+		prev_end_id = -1
+
+		for row in entries:
+			start_rel = row["startTime"] - chunk_start
+			end_rel = row["endTime"] - chunk_start
+
+			start_rel = max(0.0, min(30.0, start_rel))
+			end_rel = max(0.0, min(30.0, end_rel))
+
+			start_ts_id = ts_begin + int(round(start_rel / 0.02))
+			end_ts_id = ts_begin + int(round(end_rel / 0.02))
+
+			if start_ts_id == prev_start_id:
+				start_ts_id += 1
+			if end_ts_id == prev_end_id:
+				end_ts_id += 1
+
+			if not isinstance(row["text"], str):
+				text = "" if pd.isna(row["text"]) else str(row["text"])
+			else:
+				text = row["text"]
+			if not text.strip():
+				continue
+			text_tokens = tokenizer.encode(text)
+
+			full_tokens.append(start_ts_id)
+			full_tokens.extend(text_tokens)
+			full_tokens.append(end_ts_id)
+
+			prev_start_id = start_ts_id
+			prev_end_id = end_ts_id
+
+	else:
+		full_tokens.append(tokenizer.no_timestamps)
+		for row in entries:
+			if not isinstance(row["text"], str):
+				text = "" if pd.isna(row["text"]) else str(row["text"])
+			else:
+				text = row["text"]
+			if not text.strip():
+				continue
+			full_tokens.extend(tokenizer.encode(text))
+
+	full_tokens.append(tokenizer.eot)
+
+	return full_tokens
 
 class CEJCDataset(Dataset):
 	def __init__(self, data_dir: str | Path = "./data/input/CEJC/train"):
@@ -32,7 +90,7 @@ class CEJCDataset(Dataset):
 			conversation_id = csv_path.stem.split("-")[0]
 			csv_by_convo[conversation_id] = csv_path
 
-		for mel_path in sorted(self.data_dir.glob("*_*_mel.pt")):
+		for mel_path in sorted(self.data_dir.glob("*_mel.pt")):
 			match = _CHUNK_MEL_RE.match(mel_path.name)
 			if not match:
 				continue
@@ -57,6 +115,10 @@ class CEJCDataset(Dataset):
 			if len(matched_entries) == 0:
 				continue
 
+			full_tokens = _build_full_tokens(matched_entries.to_dict("records"), start_sec)
+			if len(full_tokens) > N_TEXT_CTX:
+				continue
+
 			self.chunks.append({
 				"mel_path": mel_path,
 				"embeddings_path": embeddings_path,
@@ -79,61 +141,7 @@ class CEJCDataset(Dataset):
 
 		mel_chunked = torch.load(chunk["mel_path"], map_location="cpu")
 		embeddings_chunked = torch.load(chunk["embeddings_path"], map_location="cpu")
-
-		full_tokens = [
-			self.tokenizer.sot,
-			self.tokenizer.special_tokens["<|ja|>"],
-			self.tokenizer.transcribe,
-		]
-
-		if WITH_TIMESTAMP_TOKENS:
-			ts_begin = self.tokenizer.timestamp_begin
-			chunk_start = chunk["start_sec"]
-			prev_start_id = -1
-			prev_end_id = -1
-
-			for row in chunk["entries"]:
-				start_rel = row["startTime"] - chunk_start
-				end_rel = row["endTime"] - chunk_start
-
-				start_rel = max(0.0, min(30.0, start_rel))
-				end_rel = max(0.0, min(30.0, end_rel))
-
-				start_ts_id = ts_begin + int(round(start_rel / 0.02))
-				end_ts_id = ts_begin + int(round(end_rel / 0.02))
-
-				if start_ts_id == prev_start_id:
-					start_ts_id += 1
-				if end_ts_id == prev_end_id:
-					end_ts_id += 1
-
-				if not isinstance(row["text"], str):
-					text = "" if pd.isna(row["text"]) else str(row["text"])
-				else:
-					text = row["text"]
-				if not text.strip():
-					continue
-				text_tokens = self.tokenizer.encode(text)
-
-				full_tokens.append(start_ts_id)
-				full_tokens.extend(text_tokens)
-				full_tokens.append(end_ts_id)
-
-				prev_start_id = start_ts_id
-				prev_end_id = end_ts_id
-
-		else:
-			full_tokens.append(self.tokenizer.no_timestamps)
-			for row in chunk["entries"]:
-				if not isinstance(row["text"], str):
-					text = "" if pd.isna(row["text"]) else str(row["text"])
-				else:
-					text = row["text"]
-				if not text.strip():
-					continue
-				full_tokens.extend(self.tokenizer.encode(text))
-
-		full_tokens.append(self.tokenizer.eot)
+		full_tokens = _build_full_tokens(chunk["entries"], chunk["start_sec"])
 		labels_tensor = torch.tensor(full_tokens, dtype=torch.long)
 
 		return mel_chunked, embeddings_chunked, labels_tensor
