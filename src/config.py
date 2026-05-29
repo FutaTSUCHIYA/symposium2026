@@ -31,13 +31,16 @@ CHUNK_FRAMES = CHUNK_LENGTH * FRAMES_PER_SECOND
 # デコーダーの最大入力長
 N_TEXT_CTX = 448
 
-# モデル学習時のバッチサイズとエポック数
+# モデル学習時のバッチサイズ
 BATCH_SIZE = 2
-EPOCHS = 50
+# step 基準の学習設定
+MAX_STEPS = 50000          		# 上限（Type B なら 10k〜30k から）
+LOG_EVERY = 100             	# 何 step ごとに train loss を記録
+VAL_EVERY = LOG_EVERY * 2		# 何 step ごとに validation を行う
+PATIENCE_STEPS = VAL_EVERY * 5  # val 改善なしで止める
+SAVE_EVERY = None           # 任意: 5000 step ごとに checkpoint
 # データローダーのワーカー数
 NUM_WORKERS = 2
-# Early stoppingの閾値
-PATIENCE = 5
 # 各モデルの学習可能モジュール
 TRAINABLE_BY_TYPE = {
 	"A": ["pretrained_model.encoder.conv1"],

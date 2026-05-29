@@ -1,9 +1,9 @@
 import torch
 
-from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, EPOCHS, NUM_WORKERS, PATIENCE, TRAINABLE_BY_TYPE
+from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, LOG_EVERY, PATIENCE_STEPS, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE
 from src.dataset import get_dataloaders
 from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, configure_adapter_training
-from src.trainer import train_epoch, val_epoch, loss_curve
+from src.trainer import train_loop
 
 def train(type: str):    
     train_loader = get_dataloaders(f"{INPUT_DIR}/train", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS)
@@ -22,32 +22,22 @@ def train(type: str):
     trainable = [p for p in model.parameters() if p.requires_grad]
     print(trainable)
     optimizer = torch.optim.AdamW(trainable, lr=1e-5)
-    scheduler = torch.optim.lr_scheduler.LinearLR(optimizer)
+    scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1.0, end_factor=0.1, total_iters=MAX_STEPS)
     criterion = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
-    train_losses = []
-    val_losses = []
-    best_loss = float('inf')
-    patience_counter = 0
-    for epoch in range(EPOCHS):
-        train_loss = train_epoch(model, train_loader, optimizer, scheduler, criterion, trainable, DEVICE)
-        val_loss = val_epoch(model, val_loader, criterion, DEVICE)
-        train_losses.append(train_loss)
-        val_losses.append(val_loss)
-        print(f"Epoch {epoch}: Train Loss = {train_loss:.4f}, Val Loss = {val_loss:.4f}")
-        if val_loss < best_loss:
-            best_loss = val_loss
-            torch.save(model.state_dict(), f"{OUTPUT_DIR}/models/{type}_best.pth")
-            print(f"Best loss updated: {best_loss:.4f}")
-            patience_counter = 0
-        else:
-            patience_counter += 1
-            if patience_counter >= PATIENCE:
-                print(f"Early stopping at epoch {epoch} with patience {patience_counter}")
-                break
-
-    loss_curve(train_losses, val_losses, type, OUTPUT_DIR)
-    return
+    history = train_loop(
+        model, train_loader, val_loader,
+        optimizer, scheduler, criterion, trainable,
+        max_steps=MAX_STEPS,
+        val_every=VAL_EVERY,
+        log_every=LOG_EVERY,
+        patience_steps=PATIENCE_STEPS,
+        output_dir=OUTPUT_DIR,
+        model_type=type,
+        device=DEVICE,
+        val_max_batches=200,   # 任意: val を短縮（全 valid は重い）
+    )
+    return history
 
 def token_length_distribution():
     from torch.utils.data import DataLoader
