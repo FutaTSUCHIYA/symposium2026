@@ -1,1 +1,1 @@
-![Approach](https://github.com/FutaTSUCHIYA/symposium2026/blob/b665c3e02ef31aaa1ab3906f7b7abf3baa9b1947/proposed.png)
+![Approach](https://github.com/FutaTSUCHIYA/symposium2026/blob/c0a88c0dad24d7a1832b00d4e7d2125346e2b543/proposed.png)
