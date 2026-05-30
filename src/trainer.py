@@ -212,7 +212,7 @@ def train_loop(
             if val_loss < best_val:
                 best_val = val_loss
                 last_improve_step = global_step
-                ckpt = Path(output_dir) / "models" / f"{model_type}_best.pth"
+                ckpt = Path(output_dir) / "models" / f"{model_type}_best_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pth"
                 ckpt.parent.mkdir(parents=True, exist_ok=True)
                 torch.save(model.state_dict(), ckpt)
                 print(f"  -> best updated: {best_val:.4f}")

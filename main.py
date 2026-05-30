@@ -23,7 +23,8 @@ def train(type: str):
     trainable = [p for p in model.parameters() if p.requires_grad]
     print(trainable)
     optimizer = torch.optim.AdamW(trainable, lr=1e-5)
-    scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1.0, end_factor=0.1, total_iters=MAX_STEPS)
+    # TypeBでlossの推移が激遅だったので、学習率を固定
+    scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1.0, end_factor=1.0, total_iters=MAX_STEPS)
     criterion = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
     history = train_loop(
