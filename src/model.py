@@ -70,9 +70,8 @@ class WhisperSETypeC(nn.Module):
         self.linear = nn.Linear(256, 1280, device=device)
 
     def forward(self, mel, speaker_embedding, tokens):
-        embedding_downsampled = self.downsample(speaker_embedding)
-        speaker_features = self.linear(embedding_downsampled)
-        # Encoderの出力は(Batch, T_enc, 1280)の形状になるため、speaker_featuresのtranspose不要
+        embedding_downsampled = self.downsample(speaker_embedding.transpose(1, 2)) # 入力:(Batch, 256, 3000), 出力:(Batch, 256, 1500)
+        speaker_features = self.linear(embedding_downsampled.transpose(1, 2)) # 入力:(Batch, 1500, 256), 出力:(Batch, 1500, 1280)
         return self.pretrained_model.decoder(tokens, self.pretrained_model.encoder(mel) + speaker_features)
 
     def __getattr__(self, name):
