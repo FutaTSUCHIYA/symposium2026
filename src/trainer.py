@@ -3,6 +3,7 @@ from tqdm import tqdm
 import json
 from collections import deque
 from pathlib import Path
+from datetime import datetime
 import matplotlib.pyplot as plt
 from whisper.tokenizer import get_tokenizer
 
@@ -83,7 +84,7 @@ def plot_loss_epoch(train_losses, val_losses, type, output_dir):
     plt.ylabel("Loss")
     plt.title(f"Loss Curve: Model Type {type}")
     plt.legend()
-    plt.savefig(f"{output_dir}/figures/{type}_loss_curve.png")
+    plt.savefig(f"{output_dir}/figures/{type}_loss_curve_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
 
 
 def train_one_step(model, batch, optimizer, scheduler, criterion, trainable_parameters, tokenizer, device=DEVICE):
@@ -221,7 +222,7 @@ def train_loop(
                 break
         
         if save_every is not None and global_step % save_every == 0:
-            ckpt = Path(output_dir) / "models" / f"{model_type}_step{global_step}.pth"
+            ckpt = Path(output_dir) / "models" / f"{model_type}_step{global_step}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pth"
             ckpt.parent.mkdir(parents=True, exist_ok=True)
             torch.save(model.state_dict(), ckpt)
             print(f"Checkpoint saved at step {global_step}")
@@ -231,7 +232,7 @@ def train_loop(
     # JSON 保存 + グラフ
     fig_dir = Path(output_dir) / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
-    with open(fig_dir / f"{model_type}_loss_history.json", "w") as f:
+    with open(fig_dir / f"{model_type}_loss_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json", "w") as f:
         json.dump(history, f, indent=2)
     plot_loss_history(history, model_type, fig_dir)
 
@@ -247,5 +248,5 @@ def plot_loss_history(history, model_type, output_dir):
     plt.ylabel("Loss")
     plt.title(f"Loss Curve: Model Type {model_type}")
     plt.legend()
-    plt.savefig(output_dir / f"{model_type}_loss_curve.png")
+    plt.savefig(output_dir / f"{model_type}_loss_curve_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
     plt.close()

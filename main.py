@@ -1,4 +1,5 @@
 import torch
+import sys
 
 from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, LOG_EVERY, PATIENCE_STEPS, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE
 from src.dataset import get_dataloaders
@@ -80,4 +81,5 @@ def token_length_distribution():
 
 
 if __name__ == "__main__":
-    train(type="B")
+    type = sys.argv[1]
+    train(type=type)

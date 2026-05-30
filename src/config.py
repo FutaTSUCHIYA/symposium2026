@@ -34,7 +34,7 @@ N_TEXT_CTX = 448
 # モデル学習時のバッチサイズ
 BATCH_SIZE = 2
 # step 基準の学習設定
-MAX_STEPS = 50000          		# 上限（Type B なら 10k〜30k から）
+MAX_STEPS = 20000          		# 学習を終了するstep数
 LOG_EVERY = 100             	# 何 step ごとに train loss を記録
 VAL_EVERY = LOG_EVERY * 2		# 何 step ごとに validation を行う
 PATIENCE_STEPS = VAL_EVERY * 5  # val 改善なしで止める
