@@ -27,7 +27,7 @@ def train(type: str):
     scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1.0, end_factor=1.0, total_iters=MAX_STEPS)
     criterion = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
-    history = train_loop(
+    history, finish_time = train_loop(
         model, train_loader, val_loader,
         optimizer, scheduler, criterion, trainable,
         max_steps=MAX_STEPS,
@@ -39,7 +39,7 @@ def train(type: str):
         device=DEVICE,
         val_max_batches=200,   # 任意: val を短縮（全 valid は重い）
     )
-    return history
+    return history, finish_time
 
 def token_length_distribution():
     from torch.utils.data import DataLoader

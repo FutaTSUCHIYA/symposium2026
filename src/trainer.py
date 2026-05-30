@@ -1,3 +1,4 @@
+import os
 import torch
 from tqdm import tqdm
 import json
@@ -6,7 +7,6 @@ from pathlib import Path
 from datetime import datetime
 import matplotlib.pyplot as plt
 from whisper.tokenizer import get_tokenizer
-
 from src.config import DEVICE
 
 def train_epoch(model, dataloader, optimizer, scheduler, criterion, trainable_parameters, device=DEVICE):
@@ -212,7 +212,7 @@ def train_loop(
             if val_loss < best_val:
                 best_val = val_loss
                 last_improve_step = global_step
-                ckpt = Path(output_dir) / "models" / f"{model_type}_best_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pth"
+                ckpt = Path(output_dir) / "models" / f"{model_type}_best.pth"
                 ckpt.parent.mkdir(parents=True, exist_ok=True)
                 torch.save(model.state_dict(), ckpt)
                 print(f"  -> best updated: {best_val:.4f}")
@@ -222,23 +222,26 @@ def train_loop(
                 break
         
         if save_every is not None and global_step % save_every == 0:
-            ckpt = Path(output_dir) / "models" / f"{model_type}_step{global_step}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pth"
+            ckpt = Path(output_dir) / "models" / f"{model_type}_step{global_step}.pth"
             ckpt.parent.mkdir(parents=True, exist_ok=True)
             torch.save(model.state_dict(), ckpt)
             print(f"Checkpoint saved at step {global_step}")
 
     pbar.close()
 
+    finish_time = datetime.now().strftime('%Y%m%d_%H%M%S')
+    os.rename(Path(output_dir) / "models" / f"{model_type}_best.pth", Path(output_dir) / "models" / f"{model_type}_best_{finish_time}.pth")
+
     # JSON 保存 + グラフ
     fig_dir = Path(output_dir) / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
-    with open(fig_dir / f"{model_type}_loss_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json", "w") as f:
+    with open(fig_dir / f"{model_type}_loss_history_{finish_time}.json", "w") as f:
         json.dump(history, f, indent=2)
-    plot_loss_history(history, model_type, fig_dir)
+    plot_loss_history(history, model_type, fig_dir, finish_time)
 
-    return history
+    return history, finish_time
 
-def plot_loss_history(history, model_type, output_dir):
+def plot_loss_history(history, model_type, output_dir, finish_time):
     plt.figure(figsize=(10, 5))
     if history["train_step"]:
         plt.plot(history["train_step"], history["train_loss"], label="Train (avg50)", alpha=0.8)
@@ -248,5 +251,5 @@ def plot_loss_history(history, model_type, output_dir):
     plt.ylabel("Loss")
     plt.title(f"Loss Curve: Model Type {model_type}")
     plt.legend()
-    plt.savefig(output_dir / f"{model_type}_loss_curve_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
+    plt.savefig(output_dir / f"{model_type}_loss_curve_{finish_time}.png")
     plt.close()
