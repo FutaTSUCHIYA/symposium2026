@@ -22,11 +22,16 @@ class WhisperSETypeA(nn.Module):
             stride=old_conv1.stride,
             padding=old_conv1.padding
         )
-        # old_conv1の重み(元々のn_mels次元分)を新しいconv1d layerに移植
-        new_conv1.weight[:, :self.pretrained_model.dims.n_mels, :] = old_conv1.weight[:, :self.pretrained_model.dims.n_mels, :]
-        # 残りの256次元分の重みを0.01 * 平均値で初期化
-        new_conv1.weight[:, self.pretrained_model.dims.n_mels:, :] = 0.01 * old_conv1.weight[:, self.pretrained_model.dims.n_mels:, :].mean(dim=1, keepdim=True)
-        new_conv1.bias = old_conv1.bias
+        with torch.no_grad():
+            # new_conv1の重みを定義、old_conv1の重みで初期化(元々のn_mels次元分)
+            new_weight = new_conv1.weight.clone()
+            new_weight[:, :self.pretrained_model.dims.n_mels, :] = old_conv1.weight
+            # 残りの256次元分の重みを0.01 * 平均値で初期化
+            mean_w = old_conv1.weight.mean(dim=(1, 2), keepdim=True)
+            new_weight[:, self.pretrained_model.dims.n_mels:, :] = 0.01 * mean_w.expand(-1, 256, -1)
+            # .copy_()を使用して安全に重み&バイアスを更新
+            new_conv1.weight.copy_(new_weight)
+            new_conv1.bias.copy_(old_conv1.bias)
         self.pretrained_model.encoder.conv1 = new_conv1
 
     def forward(self, mel, speaker_embedding, tokens):
