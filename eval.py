@@ -64,12 +64,13 @@ def evaluate(type: str):
 
             if type == "C":
                 xa = model.encode(mel)
-                emb = model.downsample(emb.transpose(1, 2))
-                emb = model.linear(emb.transpose(1, 2))
+                emb_dec = model.downsample(emb.transpose(1, 2))
+                emb_dec = model.linear(emb_dec.transpose(1, 2))
             else:
                 xa = model.encode(mel, emb)
+                emb_dec = emb  # greedy_decode では A/B は emb 未使用
 
-            pred_token_lists = greedy_decode(model, type, xa, emb, tokenizer, max_len=N_TEXT_CTX)
+            pred_token_lists = greedy_decode(model, type, xa, emb_dec, tokenizer, max_len=N_TEXT_CTX)
             pred_texts = [tokens_to_text(ids, tokenizer) for ids in pred_token_lists] # CER計算のために特殊トークンを除去
             ref_texts = [decode_labels_row(labels[i], tokenizer) for i in range(labels.size(0))]
             for i in range(len(pred_texts)):

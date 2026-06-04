@@ -7,85 +7,10 @@ from pathlib import Path
 from datetime import datetime
 import matplotlib.pyplot as plt
 from whisper.tokenizer import get_tokenizer
-from src.config import DEVICE
+import jiwer
 
-def train_epoch(model, dataloader, optimizer, scheduler, criterion, trainable_parameters, device=DEVICE):
-    model.train()
-    total_loss = 0
-    tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
-
-    # tqdmでプログレスバーを表示
-    progress_bar = tqdm(dataloader, desc="Training")
-    
-    for batch_idx, (_, _, mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
-        # データをGPU（または適切なデバイス）に送る
-        mel_chunks = mel_chunks.to(device)                  # (Batch, N_MELS, 3000)
-        embeddings_chunks = embeddings_chunks.to(device)    # (Batch, 3000, 256)
-        labels_batch = labels_batch.to(device)              # (Batch, 揃えられたトークン長)
-        
-        # デコーダー入力と正解ラベルを1文字ずらす
-        dec_input = labels_batch[:, :-1].clone()
-        dec_input[dec_input == -100] = tokenizer.eot
-        dec_target = labels_batch[:, 1:]
-        
-        # 勾配のリセット
-        optimizer.zero_grad(set_to_none=True)
-        
-        # with torch.autocast(device_type=str(device), dtype=torch.bfloat16):
-        # 順伝播（Forward）
-        outputs = model(mel_chunks, embeddings_chunks, dec_input) # 出力形状: (Batch, トークン長-1, 語彙数)
-        # Lossの計算のために形状をフラットにする
-        # CrossEntropyLossは (要素数, クラス数) の形を受け取るため
-        loss = criterion(
-            outputs.reshape(-1, outputs.size(-1)), 
-            dec_target.reshape(-1)
-        )
-        # 逆伝播（Backward）
-        loss.backward()
-        # グラディエントクリッピング（勾配爆発を防ぐお守り）
-        torch.nn.utils.clip_grad_norm_(trainable_parameters, max_norm=1.0)
-        # パラメータの更新
-        optimizer.step()
-
-        scheduler.step()
-        
-        total_loss += loss.item()
-        progress_bar.set_postfix({"Train Loss": loss.item()})
-        
-    return total_loss / len(dataloader)
-
-def val_epoch(model, dataloader, criterion, device=DEVICE):
-    model.eval()
-    total_loss = 0
-    tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
-    progress_bar = tqdm(dataloader, desc="Validating")
-    with torch.inference_mode():
-        for batch_idx, (_, _, mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
-            mel_chunks = mel_chunks.to(device)
-            embeddings_chunks = embeddings_chunks.to(device)
-            labels_batch = labels_batch.to(device)
-        
-            dec_input = labels_batch[:, :-1].clone()
-            dec_input[dec_input == -100] = tokenizer.eot
-            dec_target = labels_batch[:, 1:]
-            
-            outputs = model(mel_chunks, embeddings_chunks, dec_input)
-            loss = criterion(outputs.reshape(-1, outputs.size(-1)), dec_target.reshape(-1))
-            total_loss += loss.item()        
-            progress_bar.set_postfix({"Val Loss": loss.item()})
-
-    return total_loss / len(dataloader)
-
-def plot_loss_epoch(train_losses, val_losses, type, output_dir):
-    plt.figure(figsize=(10, 5))
-    plt.plot(train_losses, label="Train Loss", alpha=0.8)
-    plt.plot(val_losses, label="Val Loss", marker="o")
-    plt.xlabel("Epoch")
-    plt.ylabel("Loss")
-    plt.title(f"Loss Curve: Model Type {type}")
-    plt.legend()
-    plt.savefig(f"{output_dir}/figures/{type}_loss_curve_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-
+from src.config import DEVICE, DECODE_MAX_BATCHES, N_TEXT_CTX
+from src.inference import greedy_decode, tokens_to_text, decode_labels_row
 
 def train_one_step(model, batch, optimizer, scheduler, criterion, trainable_parameters, tokenizer, device=DEVICE):
     _, _, mel, emb, labels = batch
@@ -137,6 +62,69 @@ def validate(model, dataloader, criterion, tokenizer, device=DEVICE, max_batches
     model.train()
     return total_loss / max(n, 1)
 
+@torch.inference_mode()
+def validate_greedy(
+    model,
+    model_type: str,
+    dataloader,
+    tokenizer,
+    device=DEVICE,
+    max_batches: int = DECODE_MAX_BATCHES,
+    max_gen_len: int = N_TEXT_CTX,
+):
+    """
+    greedy decode を実行し、CERとJA比率を計算する
+    Args:
+        model: モデル
+        model_type: モデルの種類 (A, B, C)
+        dataloader: データローダー
+        tokenizer: トークナイザー
+        device: デバイス
+        max_batches: 最大バッチ数（先頭からこの数だけ実行）
+        max_gen_len: 最大生成長
+    Returns:
+        greedy_results: greedy decode 結果
+            "greedy_cer": CER
+            "ja_ratio": 日本語比率
+            "empty_ratio": 空文字列比率
+            "n_samples": サンプル数
+    """
+    model.eval()
+    refs, hypos = [], []
+    n_batches = 0
+    for batch in dataloader:
+        _, _, mel, emb, labels = batch
+        mel = mel.to(device, non_blocking=True)
+        emb = emb.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
+        if model_type == "C":
+            xa = model.encode(mel)
+            emb_dec = model.downsample(emb.transpose(1, 2))
+            emb_dec = model.linear(emb_dec.transpose(1, 2))
+        else:
+            xa = model.encode(mel, emb)
+            emb_dec = emb  # greedy_decode では A/B は emb 未使用
+        pred_ids = greedy_decode(
+            model, model_type, xa, emb_dec, tokenizer, max_len=max_gen_len)
+        for i in range(len(pred_ids)):
+            hypos.append(tokens_to_text(pred_ids[i], tokenizer))
+            refs.append(decode_labels_row(labels[i], tokenizer))
+        n_batches += 1
+        if n_batches >= max_batches:
+            break
+    model.train()  # train_loop に戻す
+    cer = jiwer.cer(refs, hypos)
+    ja_ratio = sum(
+        any("\u3040" <= c <= "\u9fff" for c in h) for h in hypos
+    ) / max(len(hypos), 1)
+    empty_ratio = sum(not h.strip() for h in hypos) / max(len(hypos), 1)
+    return {
+        "greedy_cer": cer,
+        "ja_ratio": ja_ratio,
+        "empty_ratio": empty_ratio,
+        "n_samples": len(hypos),
+    }
+
 def train_loop(
     model,
     train_loader,
@@ -146,16 +134,23 @@ def train_loop(
     criterion,
     trainable_parameters,
     *,
+    stage2: bool = False,
+    device=DEVICE,
     max_steps: int,
-    val_every: int,
     log_every: int,
-    patience_steps: int,
+    val_every: int,
+    greedy_every: int,
+    patience: int,
     save_every: int | None = None,
     output_dir: str,
     model_type: str,
-    device=DEVICE,
+    val_subset_loader=None,
     val_max_batches=None,   # val を短縮したいとき（例: 200 batch だけ）
+    decode_max_batches=None,   # decode を短縮したいとき（例: 20 batch だけ）
 ):
+    """
+    patience: val または greedy decode の改善なしで止める回数
+    """
     tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
     model.train()
 
@@ -167,10 +162,16 @@ def train_loop(
         "val_loss": [],
     }
     recent_losses = deque(maxlen=50)   # 移動平均用
+    if stage2:
+        pth_prefix = f"{model_type}_STAGE2_"
+    else:
+        pth_prefix = f"{model_type}_"
 
     global_step = 0
     best_val = float("inf")
-    last_improve_step = 0
+    best_cer = float("inf")
+    last_improve_step_loss = 0
+    last_improve_step_cer = 0
     steps_per_epoch = len(train_loader)
     train_iter = iter(train_loader)
     pbar = tqdm(total=max_steps, desc="Training", unit="step")
@@ -211,18 +212,44 @@ def train_loop(
 
             if val_loss < best_val:
                 best_val = val_loss
-                last_improve_step = global_step
-                ckpt = Path(output_dir) / "models" / f"{model_type}_best.pth"
+                last_improve_step_loss = global_step
+                ckpt = Path(output_dir) / "models" / f"{pth_prefix}best.pth"
                 ckpt.parent.mkdir(parents=True, exist_ok=True)
                 torch.save(model.state_dict(), ckpt)
                 print(f"  -> best updated: {best_val:.4f}")
 
-            if global_step - last_improve_step >= patience_steps:
-                print(f"Early stop at step {global_step} (no val improve for {patience_steps} steps)")
+            if not stage2 and global_step - last_improve_step_loss >= patience * val_every:
+                print(f"Early stop at step {global_step} (no val improve for {patience} times)")
                 break
-        
+
+        # greedy decode
+        if stage2 and global_step % greedy_every == 0:
+            if val_subset_loader is None:
+                val_subset_loader = val_loader  # デフォルトは val_loader
+            greedy_results = validate_greedy(
+                model, model_type, val_subset_loader, tokenizer, device,
+                max_batches=decode_max_batches if decode_max_batches is not None else DECODE_MAX_BATCHES,
+                max_gen_len=N_TEXT_CTX,
+            )
+            history.setdefault("greedy_step", []).append(global_step)
+            history.setdefault("greedy_cer", []).append(greedy_results["greedy_cer"])
+            history.setdefault("ja_ratio", []).append(greedy_results["ja_ratio"])
+            print(f"[step {global_step}] greedy_cer={greedy_results['greedy_cer']:.4f}, ja_ratio={greedy_results['ja_ratio']:.4f}, empty_ratio={greedy_results['empty_ratio']:.4f}, n_samples={greedy_results['n_samples']}")
+
+            if greedy_results["greedy_cer"] < best_cer:
+                best_cer = greedy_results["greedy_cer"]
+                last_improve_step_cer = global_step
+                ckpt = Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth"
+                ckpt.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(model.state_dict(), ckpt)
+                print(f"  -> best updated: {best_cer:.4f}")
+
+            if global_step - last_improve_step_cer >= patience * greedy_every:
+                print(f"Early stop at step {global_step} (no greedy improve for {patience} times)")
+                break
+
         if save_every is not None and global_step % save_every == 0:
-            ckpt = Path(output_dir) / "models" / f"{model_type}_step{global_step}.pth"
+            ckpt = Path(output_dir) / "models" / f"{pth_prefix}step{global_step}.pth"
             ckpt.parent.mkdir(parents=True, exist_ok=True)
             torch.save(model.state_dict(), ckpt)
             print(f"Checkpoint saved at step {global_step}")
@@ -230,18 +257,19 @@ def train_loop(
     pbar.close()
 
     finish_time = datetime.now().strftime('%Y%m%d_%H%M%S')
-    os.rename(Path(output_dir) / "models" / f"{model_type}_best.pth", Path(output_dir) / "models" / f"{model_type}_best_{finish_time}.pth")
+    os.rename(Path(output_dir) / "models" / f"{pth_prefix}best.pth", Path(output_dir) / "models" / f"{pth_prefix}best_{finish_time}.pth")
+    os.rename(Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth", Path(output_dir) / "models" / f"{pth_prefix}best_cer_{finish_time}.pth")
 
     # JSON 保存 + グラフ
     fig_dir = Path(output_dir) / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
-    with open(fig_dir / f"{model_type}_loss_history_{finish_time}.json", "w") as f:
+    with open(fig_dir / f"{pth_prefix}loss_history_{finish_time}.json", "w") as f:
         json.dump(history, f, indent=2)
-    plot_loss_history(history, model_type, fig_dir, finish_time)
+    plot_loss_history(history, pth_prefix, fig_dir, finish_time)
 
     return history, finish_time
 
-def plot_loss_history(history, model_type, output_dir, finish_time):
+def plot_loss_history(history, pth_prefix, output_dir, finish_time):
     plt.figure(figsize=(10, 5))
     if history["train_step"]:
         plt.plot(history["train_step"], history["train_loss"], label="Train (avg50)", alpha=0.8)
@@ -249,7 +277,18 @@ def plot_loss_history(history, model_type, output_dir, finish_time):
         plt.plot(history["val_step"], history["val_loss"], label="Val", marker="o")
     plt.xlabel("Step")
     plt.ylabel("Loss")
-    plt.title(f"Loss Curve: Model Type {model_type}")
+    plt.title(f"Loss Curve: {pth_prefix}")
     plt.legend()
-    plt.savefig(output_dir / f"{model_type}_loss_curve_{finish_time}.png")
+    plt.savefig(output_dir / f"{pth_prefix}loss_curve_{finish_time}.png")
     plt.close()
+
+    if pth_prefix.endswith("STAGE2_"):
+        plt.figure(figsize=(10, 5))
+        if history["greedy_step"]:
+            plt.plot(history["greedy_step"], history["greedy_cer"], label="Greedy", marker="o")
+        plt.xlabel("Step")
+        plt.ylabel("CER")
+        plt.title(f"Greedy Decode CER Curve: {pth_prefix}")
+        plt.legend()
+        plt.savefig(output_dir / f"{pth_prefix}cer_curve_{finish_time}.png")
+        plt.close()

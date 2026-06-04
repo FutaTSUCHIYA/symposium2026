@@ -37,15 +37,27 @@ BATCH_SIZE = 2
 MAX_STEPS = 20000          		# 学習を終了するstep数
 LOG_EVERY = 100             	# 何 step ごとに train loss を記録
 VAL_EVERY = LOG_EVERY * 2		# 何 step ごとに validation を行う
-PATIENCE_STEPS = VAL_EVERY * 5  # val 改善なしで止める
-SAVE_EVERY = None           # 任意: 5000 step ごとに checkpoint
+GREEDY_EVERY = VAL_EVERY * 5	# 何 step ごとに greedy decode を行う
+PATIENCE = 5  					# val または greedy decode の改善なしで止める回数
+SAVE_EVERY = None           	# 任意: 5000 step ごとに checkpoint
+VAL_MAX_BATCHES = 200       	# validationの最大バッチ数
+DECODE_MAX_BATCHES = VAL_MAX_BATCHES // 10    # greedy decodeの最大バッチ数
 # データローダーのワーカー数
 NUM_WORKERS = 2
+# STAGE2における学習可能なデコーダーブロックの数
+N_DECODER_BLOCKS = 2
+N_TEXT_LAYERS = 32  # large-v3
+STAGE2_DECODER_BLOCKS = [
+    f"pretrained_model.decoder.blocks.{i}"
+    for i in range(N_TEXT_LAYERS - N_DECODER_BLOCKS, N_TEXT_LAYERS)
+]
+# → blocks.30, blocks.31
 # 各モデルの学習可能モジュール
 TRAINABLE_BY_TYPE = {
 	"A": ["pretrained_model.encoder.conv1"],
 	"B": ["linear"],
 	"C": ["downsample", "linear"],
+	"STAGE2": STAGE2_DECODER_BLOCKS + ["pretrained_model.decoder.ln"],
 }
 # タイムスタンプトークンと話者トークンの使用
 WITH_TIMESTAMP_TOKENS = False

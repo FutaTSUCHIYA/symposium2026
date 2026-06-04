@@ -1,14 +1,29 @@
 import torch
+import os
 import sys
 
-from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, LOG_EVERY, PATIENCE_STEPS, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE, N_TEXT_CTX
+from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, GREEDY_EVERY, LOG_EVERY, PATIENCE, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE, N_TEXT_CTX, VAL_MAX_BATCHES, DECODE_MAX_BATCHES
 from src.dataset import get_dataloaders
 from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, configure_adapter_training
 from src.trainer import train_loop
 
-def train(type: str):    
+"""
+学習ステージ
+STAGE1: 追加したモジュールのパラメータのみtrainable
+STAGE2: 追加したモジュールのパラメータ + Whisper Decoderの後段がtrainable
+"""
+
+def train(type: str, model_path: str | None = None):
+    """
+    type: モデルの種類 (A, B, C)
+    model_path: モデルのパス; 学習STAGEのFlagを兼ねる
+    """
     train_loader = get_dataloaders(f"{INPUT_DIR}/train", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS)
-    val_loader = get_dataloaders(f"{INPUT_DIR}/valid", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS)
+    # val_loader は val_max_batches で短縮
+    val_loader = get_dataloaders(f"{INPUT_DIR}/valid", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS, val_max_batches=VAL_MAX_BATCHES)
+    # val_subset_loader は decode_max_batches で短縮
+    # DECODE_MAX_BATCHES を VAL_MAX_BATCHES の 約数で定義すると、val_subset_loader は val_loader の subset になる
+    val_subset_loader = get_dataloaders(f"{INPUT_DIR}/valid", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS, val_max_batches=DECODE_MAX_BATCHES)
 
     if type == "A":
         model = WhisperSETypeA().to(DEVICE)
@@ -19,9 +34,16 @@ def train(type: str):
     else:
         raise ValueError(f"Only 'A', 'B', or 'C' are allowed for type")
     
-    configure_adapter_training(model, TRAINABLE_BY_TYPE[type])
+    if model_path is not None:
+        model.load_state_dict(torch.load(model_path, map_location=DEVICE))
+        print(f"Model loaded from {model_path}")
+        # 追加モジュールの学習済み->Decoderも学習可能にする
+        configure_adapter_training(model, TRAINABLE_BY_TYPE[type] + TRAINABLE_BY_TYPE["STAGE2"])
+    else:
+        configure_adapter_training(model, TRAINABLE_BY_TYPE[type])
     trainable = [p for p in model.parameters() if p.requires_grad]
     print(trainable)
+
     optimizer = torch.optim.AdamW(trainable, lr=1e-5)
     # TypeBでlossの推移が激遅だったので、学習率を固定
     scheduler = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1.0, end_factor=1.0, total_iters=MAX_STEPS)
@@ -30,15 +52,20 @@ def train(type: str):
     history, finish_time = train_loop(
         model, train_loader, val_loader,
         optimizer, scheduler, criterion, trainable,
+        stage2=model_path is not None,
+        device=DEVICE,
         max_steps=MAX_STEPS,
-        val_every=VAL_EVERY,
         log_every=LOG_EVERY,
-        patience_steps=PATIENCE_STEPS,
+        val_every=VAL_EVERY,
+        greedy_every=GREEDY_EVERY,
+        patience=PATIENCE,
+        save_every=SAVE_EVERY,
         output_dir=OUTPUT_DIR,
         model_type=type,
-        device=DEVICE,
-        val_max_batches=200,   # 任意: val を短縮（全 valid は重い）
-    )
+        val_subset_loader=val_subset_loader,
+        val_max_batches=VAL_MAX_BATCHES,
+        decode_max_batches=DECODE_MAX_BATCHES,
+    )   # val_max_batches=VAL_MAX_BATCHES は val_loader の引数で実施済み
     return history, finish_time
 
 def token_length_distribution():
@@ -76,7 +103,7 @@ def token_length_distribution():
         if labels_batch.shape[1] > N_TEXT_CTX:
             print(batch_idx, labels_batch.shape[1], "too long")
             longer_label_list.append({"split": "test", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
-        elif labels_batch.shape[1] > N_TEXT_CTX - 50:
+        elif labels_batch.shape[1] > N_TEXT_CTX - 100:
             print(batch_idx, labels_batch.shape[1], "cautious")
             longer_label_list.append({"split": "test", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
 
@@ -86,4 +113,5 @@ def token_length_distribution():
 
 if __name__ == "__main__":
     type = sys.argv[1]
-    train(type=type)
+    model_path = sys.argv[2] if len(sys.argv) > 2 else None
+    train(type=type, model_path=model_path)
