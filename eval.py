@@ -1,0 +1,138 @@
+import sys
+from pathlib import Path
+import json
+import torch
+from whisper.tokenizer import get_tokenizer
+from whisper import DecodingOptions
+import jiwer
+from tqdm import tqdm
+
+from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, NUM_WORKERS, N_TEXT_CTX
+from src.dataset import get_dataloaders
+from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC
+
+def find_latest_model(model_dir: Path | str, type: str) -> tuple[Path, str]:
+    """
+    最新のモデルファイルとその保存日時を返す
+    Args:
+        model_dir: モデルファイルが保存されているディレクトリ
+        type: モデルの種類 (A, B, C)
+
+    Returns:
+        latest_model_path: Path (ex: model_dir/type_best_20260604_123456.pth)
+        finish_time: str (モデルの保存日時; ex: 20260604_123456)
+    """
+    model_paths = sorted(list(Path(model_dir).glob(f"*{type}_best_*.pth")), reverse=True)
+    if len(model_paths) == 0:
+        raise FileNotFoundError(f"No model files found in {model_dir} for type {type}")
+    latest_model_path = model_paths[0]
+    finish_time = "_".join(latest_model_path.stem.split("_")[-2:])
+    return latest_model_path, finish_time
+
+@torch.inference_mode()
+def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
+    """
+    mel: (B, n_mels, T), emb: (B, T, 256)
+    戻り値: List[List[int]]  （各サンプルのトークン ID、初期列〜EOT まで）
+    """
+    B = xa.shape[0]
+    device = xa.device
+    eot = tokenizer.eot
+    initial = tokenizer.sot_sequence_including_notimestamps
+    tokens = torch.tensor([initial] * B, device=device, dtype=torch.long)
+
+    finished = torch.zeros(B, dtype=torch.bool, device=device)
+    for _ in range(max_len - tokens.shape[1]):
+        if type == "C":
+            logits = model.decode(tokens, xa, emb)
+        else:
+            logits = model.decode(tokens, xa)
+        next_id = logits[:, -1, :].argmax(dim=-1) # 最後の位置だけ使う
+        next_id = torch.where(finished, eot, next_id)
+        tokens = torch.cat([tokens, next_id.unsqueeze(1)], dim=1)
+        finished |= next_id == eot
+        if finished.all():
+            break
+
+    out = []
+    for i in range(B):
+        row = tokens[i].tolist()
+        # 最初の EOT まで（含むかは decode 方針次第。skip_special_tokens なら含めてもよい）
+        if eot in row:
+            row = row[: row.index(eot) + 1]
+        out.append(row)
+    return out
+
+def decode_labels_row(row, tokenizer):
+    ids = row[row != -100].tolist()
+    return tokenizer.decode(ids)
+
+def evaluate(type: str):
+    tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
+    test_loader = get_dataloaders(f"{INPUT_DIR}/test", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS)
+
+    if type == "A":
+        model = WhisperSETypeA().to(DEVICE)
+    elif type == "B":
+        model = WhisperSETypeB().to(DEVICE)
+    elif type == "C":
+        model = WhisperSETypeC().to(DEVICE)
+    else:
+        raise ValueError(f"Only 'A', 'B', or 'C' are allowed for type")
+
+    latest_model_path, run_id = find_latest_model(f"{OUTPUT_DIR}/models", type)
+    model.load_state_dict(torch.load(latest_model_path, map_location=DEVICE))
+    model.eval()
+    
+    records = []
+    
+    print("Evaluating on test dataset...")
+    with torch.inference_mode():
+        for batch in test_loader:
+            conversation_ids, start_secs, mel, emb, labels = batch
+            mel = mel.to(DEVICE, non_blocking=True)
+            emb = emb.to(DEVICE, non_blocking=True)
+            labels = labels.to(DEVICE, non_blocking=True)
+
+            if type == "C":
+                xa = model.encode(mel)
+            else:
+                xa = model.encode(mel, emb)
+
+            pred_token_lists = greedy_decode(model, type, xa, emb, tokenizer, max_len=N_TEXT_CTX)
+            pred_texts = [tokenizer.decode(ids) for ids in pred_token_lists]
+            ref_texts = [decode_labels_row(labels[i], tokenizer) for i in range(labels.size(0))]
+            for i in range(len(pred_texts)):
+                cid = conversation_ids[i]
+                start_sec = start_secs[i]
+                ref = ref_texts[i]
+                hypo = pred_texts[i]
+                records.append({
+                    "chunk_id": f"{cid}_{start_sec}",
+                    "conversation_id": cid,
+                    "start_sec": start_sec,
+                    "hypo": hypo,
+                    "ref": ref,
+                    "cer": jiwer.cer(ref, hypo),
+                    "model_type": type,
+                })
+
+    with open(f"{OUTPUT_DIR}/eval/{type}_test_{run_id}.jsonl", "w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    print(f"Evaluation results saved to {OUTPUT_DIR}/eval/{type}_test_{run_id}.jsonl")
+
+    all_refs = [record["ref"] for record in records]
+    all_hypos = [record["hypo"] for record in records]
+    final_cer = jiwer.cer(all_refs, all_hypos)
+    
+    print("\n" + "="*40)
+    print(f"🎉 Evaluation Results")
+    print(f"📊 Total Samples: {len(records)}")
+    print(f"🔥 Final CER   : {final_cer * 100:.2f}%")
+    print("="*40)
+
+if __name__ == "__main__":
+    type = sys.argv[1]
+    evaluate(type=type)
