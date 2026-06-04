@@ -59,8 +59,8 @@ class WhisperSETypeB(nn.Module):
         return self.decode(tokens, xa)
 
     def encode(self, mel, speaker_embedding):
-        speaker_features = self.linear(speaker_embedding.transpose(1, 2))
-        return self.pretrained_model.encoder(mel + speaker_features)
+        speaker_features = self.linear(speaker_embedding)
+        return self.pretrained_model.encoder(mel + speaker_features.transpose(1, 2))
 
     def decode(self, tokens, xa, kv_cache=None):
         return self.pretrained_model.decoder(tokens, xa, kv_cache=kv_cache)
