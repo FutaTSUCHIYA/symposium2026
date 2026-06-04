@@ -35,14 +35,15 @@ class WhisperSETypeA(nn.Module):
         self.pretrained_model.encoder.conv1 = new_conv1
 
     def forward(self, mel, speaker_embedding, tokens):
-        features = torch.cat([mel, speaker_embedding.transpose(1, 2)], dim=1)
-        return self.pretrained_model(features, tokens)
+        xa = self.encode(mel, speaker_embedding)
+        return self.decode(tokens, xa)
 
-    def __getattr__(self, name):
-        try:
-            return super().__getattr__(name)
-        except AttributeError:
-            return getattr(self.pretrained_model, name)
+    def encode(self, mel, speaker_embedding):
+        features = torch.cat([mel, speaker_embedding.transpose(1, 2)], dim=1)
+        return self.pretrained_model.encoder(features)
+
+    def decode(self, tokens, xa, kv_cache=None):
+        return self.pretrained_model.decoder(tokens, xa, kv_cache=kv_cache)
 
 class WhisperSETypeB(nn.Module):
     """
@@ -54,14 +55,15 @@ class WhisperSETypeB(nn.Module):
         self.linear = nn.Linear(256, 128, device=device)
 
     def forward(self, mel, speaker_embedding, tokens):
-        speaker_features = self.linear(speaker_embedding)
-        return self.pretrained_model(mel + speaker_features.transpose(1, 2), tokens)
+        xa = self.encode(mel, speaker_embedding)
+        return self.decode(tokens, xa)
 
-    def __getattr__(self, name):
-        try:
-            return super().__getattr__(name)
-        except AttributeError:
-            return getattr(self.pretrained_model, name)
+    def encode(self, mel, speaker_embedding):
+        speaker_features = self.linear(speaker_embedding.transpose(1, 2))
+        return self.pretrained_model.encoder(mel + speaker_features)
+
+    def decode(self, tokens, xa, kv_cache=None):
+        return self.pretrained_model.decoder(tokens, xa, kv_cache=kv_cache)
 
 class WhisperSETypeC(nn.Module):
     """
@@ -75,15 +77,16 @@ class WhisperSETypeC(nn.Module):
         self.linear = nn.Linear(256, 1280, device=device)
 
     def forward(self, mel, speaker_embedding, tokens):
-        embedding_downsampled = self.downsample(speaker_embedding.transpose(1, 2)) # 入力:(Batch, 256, 3000), 出力:(Batch, 256, 1500)
-        speaker_features = self.linear(embedding_downsampled.transpose(1, 2)) # 入力:(Batch, 1500, 256), 出力:(Batch, 1500, 1280)
-        return self.pretrained_model.decoder(tokens, self.pretrained_model.encoder(mel) + speaker_features)
+        xa = self.encode(mel)
+        return self.decode(tokens, xa, speaker_embedding)
 
-    def __getattr__(self, name):
-        try:
-            return super().__getattr__(name)
-        except AttributeError:
-            return getattr(self.pretrained_model, name)
+    def encode(self, mel):
+        return self.pretrained_model.encoder(mel)
+
+    def decode(self, tokens, xa, speaker_embedding, kv_cache=None):
+        embedding_downsampled = self.downsample(speaker_embedding.transpose(1, 2))
+        speaker_features = self.linear(embedding_downsampled.transpose(1, 2))
+        return self.pretrained_model.decoder(tokens, xa + speaker_features, kv_cache=kv_cache)
 
 
 def set_requires_grad(module: nn.Module, flag: bool) -> None:
