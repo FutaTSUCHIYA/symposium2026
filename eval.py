@@ -239,10 +239,20 @@ def evaluate_baseline():
     print(f"🔥 Final CER   : {final_cer * 100:.2f}%")
     print("="*40)
 
+def evaluate_from_file(file_path: str):
+    with open(file_path, "r", encoding="utf-8") as f:
+        records = [json.loads(line) for line in f]
+    all_refs = [record["ref"] for record in records]
+    all_hypos = [record["hypo"] for record in records]
+    final_cer = jiwer.cer(all_refs, all_hypos)
+    print(f"Final CER: {final_cer * 100:.2f}%")
+
 
 if __name__ == "__main__":
     type = sys.argv[1]
     if type == "orig":
         evaluate_baseline()
+    elif type == "file":
+        evaluate_from_file(sys.argv[2])
     else:
         evaluate(type=type)
