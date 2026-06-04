@@ -240,7 +240,7 @@ def train_loop(
             if greedy_results["greedy_cer"] < best_cer:
                 best_cer = greedy_results["greedy_cer"]
                 last_improve_step_cer = global_step
-                ckpt = Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth"
+                ckpt = Path(output_dir) / "models" / f"{pth_prefix}cer_best.pth"
                 ckpt.parent.mkdir(parents=True, exist_ok=True)
                 n_keys = save_trainable_checkpoint(model, ckpt)
                 print(f"  -> best updated: {best_cer:.4f} ({n_keys} keys)")
@@ -260,7 +260,7 @@ def train_loop(
     finish_time = datetime.now().strftime('%Y%m%d_%H%M%S')
     os.rename(Path(output_dir) / "models" / f"{pth_prefix}best.pth", Path(output_dir) / "models" / f"{pth_prefix}best_{finish_time}.pth")
     if stage2:
-        os.rename(Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth", Path(output_dir) / "models" / f"{pth_prefix}best_cer_{finish_time}.pth")
+        os.rename(Path(output_dir) / "models" / f"{pth_prefix}cer_best.pth", Path(output_dir) / "models" / f"{pth_prefix}cer_best_{finish_time}.pth")
 
     # JSON 保存 + グラフ
     fig_dir = Path(output_dir) / "figures"

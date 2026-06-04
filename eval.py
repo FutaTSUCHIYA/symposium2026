@@ -1,5 +1,6 @@
 import os
 import sys
+import re
 from pathlib import Path
 import json
 import torch
@@ -28,14 +29,14 @@ def find_latest_model(model_dir: Path | str, type: str) -> tuple[Path, str]:
         latest_model_path: Path (ex: model_dir/type_best_20260604_123456.pth)
         finish_time: str (モデルの保存日時; ex: 20260604_123456)
     """
-    model_paths = sorted(list(Path(model_dir).glob(f"*{type}_best_*.pth")), reverse=True)
+    model_paths = sorted(list(Path(model_dir).glob(f"*{type}*best_*.pth")), reverse=True)
     if len(model_paths) == 0:
         raise FileNotFoundError(f"No model files found in {model_dir} for type {type}")
     latest_model_path = model_paths[0]
     finish_time = "_".join(latest_model_path.stem.split("_")[-2:])
     return latest_model_path, finish_time
 
-def evaluate(type: str):
+def evaluate(type: str, model_path: str | None = None):
     tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
     test_loader = get_dataloaders(f"{INPUT_DIR}/test", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS)
 
@@ -48,7 +49,16 @@ def evaluate(type: str):
     else:
         raise ValueError(f"Only 'A', 'B', or 'C' are allowed for type")
 
-    latest_model_path, run_id = find_latest_model(f"{OUTPUT_DIR}/models", type)
+    if model_path is not None:
+        latest_model_path = Path(model_path)
+        run_id = "_".join(latest_model_path.stem.split("_")[-2:])
+    else:
+        latest_model_path, run_id = find_latest_model(f"{OUTPUT_DIR}/models", type)
+    
+    match = re.match(r"(.*)best.pth", str(latest_model_path))
+    if match:
+        pth_prefix = match.group(1)
+    
     missing, unexpected = load_trainable_checkpoint(model, latest_model_path, DEVICE)
     print(f"Model loaded from {latest_model_path} (missing={len(missing)}, unexpected={len(unexpected)})")
     model.eval()
@@ -90,11 +100,11 @@ def evaluate(type: str):
                 })
 
     os.makedirs(f"{OUTPUT_DIR}/eval", exist_ok=True)
-    with open(f"{OUTPUT_DIR}/eval/{type}_test_{run_id}.jsonl", "w", encoding="utf-8") as f:
+    with open(f"{OUTPUT_DIR}/eval/{pth_prefix}_test_{run_id}.jsonl", "w", encoding="utf-8") as f:
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    print(f"Evaluation results saved to {OUTPUT_DIR}/eval/{type}_test_{run_id}.jsonl")
+    print(f"Evaluation results saved to {OUTPUT_DIR}/eval/{pth_prefix}_test_{run_id}.jsonl")
 
     all_refs = [record["ref"] for record in records]
     all_hypos = [record["hypo"] for record in records]
@@ -175,4 +185,5 @@ if __name__ == "__main__":
     elif type == "file":
         evaluate_from_file(sys.argv[2])
     else:
-        evaluate(type=type)
+        model_path = sys.argv[2] if len(sys.argv) > 2 else None
+        evaluate(type=type, model_path=model_path)
