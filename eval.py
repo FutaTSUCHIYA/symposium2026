@@ -3,14 +3,18 @@ import sys
 from pathlib import Path
 import json
 import torch
+import whisper
 from whisper.tokenizer import get_tokenizer
-from whisper import DecodingOptions
 import jiwer
 from tqdm import tqdm
 
-from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, NUM_WORKERS, N_TEXT_CTX
+from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, MODEL_NAME, N_TEXT_CTX
 from src.dataset import get_dataloaders
 from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC
+
+# 評価時のバッチサイズ
+BATCH_SIZE = 8
+NUM_WORKERS = 16
 
 def find_latest_model(model_dir: Path | str, type: str) -> tuple[Path, str]:
     """
@@ -42,6 +46,17 @@ def tokens_to_text(token_ids: list[int], tokenizer) -> str:
     token_ids = token_ids[prompt_len:]
     return tokenizer.decode(token_ids)
 
+def apply_first_step_filter(logits, tokens, tokenizer, sample_begin: int):
+    """
+    最初のステップで空白トークンとEOTを抑制する
+    """
+    vocab_size = logits.shape[-1]
+    suppress = [t for t in tokenizer.encode(" ") + [tokenizer.eot] if 0 <= t < vocab_size]
+    if tokens.shape[1] == sample_begin:
+        logits = logits.clone()
+        logits[:, -1, suppress] = -float("inf")
+    return logits
+
 @torch.inference_mode()
 def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
     """
@@ -60,6 +75,7 @@ def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
             logits = model.decode(tokens, xa, emb)
         else:
             logits = model.decode(tokens, xa)
+        logits = apply_first_step_filter(logits, tokens, tokenizer, len(initial))
         next_id = logits[:, -1, :].argmax(dim=-1) # 最後の位置だけ使う
         next_id = torch.where(finished, eot, next_id)
         tokens = torch.cat([tokens, next_id.unsqueeze(1)], dim=1)
@@ -67,6 +83,7 @@ def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
         if finished.all():
             break
 
+    # print(f"generated length: {tokens.shape[1]}")
     out = []
     for i in range(B):
         row = tokens[i].tolist()
@@ -152,6 +169,60 @@ def evaluate(type: str):
     print(f"🔥 Final CER   : {final_cer * 100:.2f}%")
     print("="*40)
 
+def evaluate_baseline():
+    tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
+    test_loader = get_dataloaders(f"{INPUT_DIR}/test", batch_size=BATCH_SIZE, num_workers=NUM_WORKERS)
+
+    model = whisper.load_model(MODEL_NAME).to(DEVICE)
+    model.eval()
+    records = []
+    print("Evaluating on test dataset...")
+    with torch.inference_mode():
+        for batch in tqdm(test_loader, desc="Evaluating"):
+            conversation_ids, start_secs, mel, emb, labels = batch
+            mel = mel.to(DEVICE, non_blocking=True)
+            emb = emb.to(DEVICE, non_blocking=True)
+            labels = labels.to(DEVICE, non_blocking=True)
+
+            options = whisper.DecodingOptions(language="ja")
+            pred_texts = [whisper.decode(model, mel[i], options=options).text for i in range(mel.size(0))]
+            ref_texts = [decode_labels_row(labels[i], tokenizer) for i in range(labels.size(0))]
+            for i in range(len(pred_texts)):
+                cid = conversation_ids[i]
+                start_sec = start_secs[i]
+                ref = ref_texts[i]
+                hypo = pred_texts[i]
+                records.append({
+                    "chunk_id": f"{cid}_{start_sec}",
+                    "conversation_id": cid,
+                    "start_sec": start_sec,
+                    "hypo": hypo,
+                    "ref": ref,
+                    "cer": jiwer.cer(ref, hypo),
+                    "model_type": MODEL_NAME,
+                })
+
+    os.makedirs(f"{OUTPUT_DIR}/eval", exist_ok=True)
+    with open(f"{OUTPUT_DIR}/eval/{MODEL_NAME}_test.jsonl", "w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    print(f"Baseline evaluation results saved to {OUTPUT_DIR}/eval/{MODEL_NAME}_test.jsonl")
+
+    all_refs = [record["ref"] for record in records]
+    all_hypos = [record["hypo"] for record in records]
+    final_cer = jiwer.cer(all_refs, all_hypos)
+    
+    print("\n" + "="*40)
+    print(f"🎉 Baseline Evaluation Results")
+    print(f"📊 Total Samples: {len(records)}")
+    print(f"🔥 Final CER   : {final_cer * 100:.2f}%")
+    print("="*40)
+
+
 if __name__ == "__main__":
     type = sys.argv[1]
-    evaluate(type=type)
+    if type == "orig":
+        evaluate_baseline()
+    else:
+        evaluate(type=type)
