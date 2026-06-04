@@ -78,14 +78,15 @@ class WhisperSETypeC(nn.Module):
 
     def forward(self, mel, speaker_embedding, tokens):
         xa = self.encode(mel)
-        return self.decode(tokens, xa, speaker_embedding)
+        embedding_downsampled = self.downsample(speaker_embedding.transpose(1, 2))
+        speaker_features = self.linear(embedding_downsampled.transpose(1, 2))
+        return self.decode(tokens, xa, speaker_features)
 
     def encode(self, mel):
         return self.pretrained_model.encoder(mel)
 
-    def decode(self, tokens, xa, speaker_embedding, kv_cache=None):
-        embedding_downsampled = self.downsample(speaker_embedding.transpose(1, 2))
-        speaker_features = self.linear(embedding_downsampled.transpose(1, 2))
+    def decode(self, tokens, xa, speaker_features, kv_cache=None):
+        """speaker_featuresはEncoder出力に形状をそろえたものを想定"""
         return self.pretrained_model.decoder(tokens, xa + speaker_features, kv_cache=kv_cache)
 
 

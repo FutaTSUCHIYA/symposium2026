@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 import json
@@ -29,10 +30,22 @@ def find_latest_model(model_dir: Path | str, type: str) -> tuple[Path, str]:
     finish_time = "_".join(latest_model_path.stem.split("_")[-2:])
     return latest_model_path, finish_time
 
+def tokens_to_text(token_ids: list[int], tokenizer) -> str:
+    """
+    先頭のプロンプトとEOTを除いたトークンIDリストをテキストに変換する
+    """
+    prompt_len = len(tokenizer.sot_sequence_including_notimestamps)
+    # EOT 以降は捨てる
+    if tokenizer.eot in token_ids:
+        token_ids = token_ids[: token_ids.index(tokenizer.eot)]
+    # 先頭プロンプトを除く
+    token_ids = token_ids[prompt_len:]
+    return tokenizer.decode(token_ids)
+
 @torch.inference_mode()
 def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
     """
-    mel: (B, n_mels, T), emb: (B, T, 256)
+    xa: (B, n_mels, T), emb: TypeCのみ使用(B, T, 1280)
     戻り値: List[List[int]]  （各サンプルのトークン ID、初期列〜EOT まで）
     """
     B = xa.shape[0]
@@ -64,8 +77,11 @@ def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
     return out
 
 def decode_labels_row(row, tokenizer):
+    """
+    ラベルファイルの1行をテキストに変換する（CER計算用に特殊トークンを除去）
+    """
     ids = row[row != -100].tolist()
-    return tokenizer.decode(ids)
+    return tokens_to_text(ids, tokenizer)
 
 def evaluate(type: str):
     tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
@@ -88,7 +104,7 @@ def evaluate(type: str):
     
     print("Evaluating on test dataset...")
     with torch.inference_mode():
-        for batch in test_loader:
+        for batch in tqdm(test_loader, desc="Evaluating"):
             conversation_ids, start_secs, mel, emb, labels = batch
             mel = mel.to(DEVICE, non_blocking=True)
             emb = emb.to(DEVICE, non_blocking=True)
@@ -96,11 +112,13 @@ def evaluate(type: str):
 
             if type == "C":
                 xa = model.encode(mel)
+                emb = model.downsample(emb.transpose(1, 2))
+                emb = model.linear(emb.transpose(1, 2))
             else:
                 xa = model.encode(mel, emb)
 
             pred_token_lists = greedy_decode(model, type, xa, emb, tokenizer, max_len=N_TEXT_CTX)
-            pred_texts = [tokenizer.decode(ids) for ids in pred_token_lists]
+            pred_texts = [tokens_to_text(ids, tokenizer) for ids in pred_token_lists] # CER計算のために特殊トークンを除去
             ref_texts = [decode_labels_row(labels[i], tokenizer) for i in range(labels.size(0))]
             for i in range(len(pred_texts)):
                 cid = conversation_ids[i]
@@ -117,6 +135,7 @@ def evaluate(type: str):
                     "model_type": type,
                 })
 
+    os.makedirs(f"{OUTPUT_DIR}/eval", exist_ok=True)
     with open(f"{OUTPUT_DIR}/eval/{type}_test_{run_id}.jsonl", "w", encoding="utf-8") as f:
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
