@@ -10,7 +10,7 @@ from tqdm import tqdm
 
 from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, MODEL_NAME, N_TEXT_CTX, WITH_TIMESTAMP_TOKENS
 from src.dataset import get_dataloaders
-from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC
+from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, load_trainable_checkpoint
 from src.inference import greedy_decode, tokens_to_text, decode_labels_row
 
 # 評価時のバッチサイズ
@@ -49,7 +49,8 @@ def evaluate(type: str):
         raise ValueError(f"Only 'A', 'B', or 'C' are allowed for type")
 
     latest_model_path, run_id = find_latest_model(f"{OUTPUT_DIR}/models", type)
-    model.load_state_dict(torch.load(latest_model_path, map_location=DEVICE))
+    missing, unexpected = load_trainable_checkpoint(model, latest_model_path, DEVICE)
+    print(f"Model loaded from {latest_model_path} (missing={len(missing)}, unexpected={len(unexpected)})")
     model.eval()
     
     records = []

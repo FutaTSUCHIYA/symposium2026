@@ -10,6 +10,7 @@ from whisper.tokenizer import get_tokenizer
 import jiwer
 
 from src.config import DEVICE, DECODE_MAX_BATCHES, N_TEXT_CTX
+from src.model import save_trainable_checkpoint
 from src.inference import greedy_decode, tokens_to_text, decode_labels_row
 
 def train_one_step(model, batch, optimizer, scheduler, criterion, trainable_parameters, tokenizer, device=DEVICE):
@@ -215,8 +216,8 @@ def train_loop(
                 last_improve_step_loss = global_step
                 ckpt = Path(output_dir) / "models" / f"{pth_prefix}best.pth"
                 ckpt.parent.mkdir(parents=True, exist_ok=True)
-                torch.save(model.state_dict(), ckpt)
-                print(f"  -> best updated: {best_val:.4f}")
+                n_keys = save_trainable_checkpoint(model, ckpt)
+                print(f"  -> best updated: {best_val:.4f} ({n_keys} keys)")
 
             if not stage2 and global_step - last_improve_step_loss >= patience * val_every:
                 print(f"Early stop at step {global_step} (no val improve for {patience} times)")
@@ -241,8 +242,8 @@ def train_loop(
                 last_improve_step_cer = global_step
                 ckpt = Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth"
                 ckpt.parent.mkdir(parents=True, exist_ok=True)
-                torch.save(model.state_dict(), ckpt)
-                print(f"  -> best updated: {best_cer:.4f}")
+                n_keys = save_trainable_checkpoint(model, ckpt)
+                print(f"  -> best updated: {best_cer:.4f} ({n_keys} keys)")
 
             if global_step - last_improve_step_cer >= patience * greedy_every:
                 print(f"Early stop at step {global_step} (no greedy improve for {patience} times)")
@@ -251,14 +252,15 @@ def train_loop(
         if save_every is not None and global_step % save_every == 0:
             ckpt = Path(output_dir) / "models" / f"{pth_prefix}step{global_step}.pth"
             ckpt.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(model.state_dict(), ckpt)
-            print(f"Checkpoint saved at step {global_step}")
+            n_keys = save_trainable_checkpoint(model, ckpt)
+            print(f"Checkpoint saved at step {global_step} ({n_keys} keys)")
 
     pbar.close()
 
     finish_time = datetime.now().strftime('%Y%m%d_%H%M%S')
     os.rename(Path(output_dir) / "models" / f"{pth_prefix}best.pth", Path(output_dir) / "models" / f"{pth_prefix}best_{finish_time}.pth")
-    os.rename(Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth", Path(output_dir) / "models" / f"{pth_prefix}best_cer_{finish_time}.pth")
+    if stage2:
+        os.rename(Path(output_dir) / "models" / f"{pth_prefix}best_cer.pth", Path(output_dir) / "models" / f"{pth_prefix}best_cer_{finish_time}.pth")
 
     # JSON 保存 + グラフ
     fig_dir = Path(output_dir) / "figures"

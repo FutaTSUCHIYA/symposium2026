@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import whisper
 from pyannote.audio import Model
+from pathlib import Path
 
 from src.config import MODEL_NAME, DEVICE
 
@@ -105,3 +106,24 @@ def configure_adapter_training(model: nn.Module, trainable_names: list[str]) -> 
 	"""全体を止めてから、指定サブモジュールだけ学習可能にする。"""
 	freeze_all(model)
 	unfreeze_modules(model, trainable_names)
+
+def trainable_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
+	return {
+		name: param.detach().cpu().clone()
+		for name, param in model.named_parameters()
+		if param.requires_grad
+	}
+
+def save_trainable_checkpoint(model: nn.Module, path: str | Path) -> int:
+	state = trainable_state_dict(model)
+	Path(path).parent.mkdir(parents=True, exist_ok=True)
+	torch.save(state, path)
+	return len(state)
+
+def load_trainable_checkpoint(
+	model: nn.Module,
+	path: str | Path,
+	device=DEVICE,
+) -> tuple[list[str], list[str]]:
+	state = torch.load(path, map_location=device, weights_only=False)
+	return model.load_state_dict(state, strict=False)

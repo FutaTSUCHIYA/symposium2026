@@ -4,7 +4,7 @@ import sys
 
 from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, GREEDY_EVERY, LOG_EVERY, PATIENCE, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE, N_TEXT_CTX, VAL_MAX_BATCHES, DECODE_MAX_BATCHES
 from src.dataset import get_dataloaders
-from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, configure_adapter_training
+from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, configure_adapter_training, load_trainable_checkpoint
 from src.trainer import train_loop
 
 """
@@ -35,8 +35,8 @@ def train(type: str, model_path: str | None = None):
         raise ValueError(f"Only 'A', 'B', or 'C' are allowed for type")
     
     if model_path is not None:
-        model.load_state_dict(torch.load(model_path, map_location=DEVICE))
-        print(f"Model loaded from {model_path}")
+        missing, unexpected = load_trainable_checkpoint(model, model_path, DEVICE)
+        print(f"Model loaded from {model_path} (missing={len(missing)}, unexpected={len(unexpected)})")
         # 追加モジュールの学習済み->Decoderも学習可能にする
         configure_adapter_training(model, TRAINABLE_BY_TYPE[type] + TRAINABLE_BY_TYPE["STAGE2"])
     else:
