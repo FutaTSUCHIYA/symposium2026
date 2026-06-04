@@ -50,3 +50,8 @@ TRAINABLE_BY_TYPE = {
 # タイムスタンプトークンと話者トークンの使用
 WITH_TIMESTAMP_TOKENS = False
 WITH_SPEAKER_TOKENS = False
+
+# プロンプトとEOTを除いたテキストの最小トークン数
+MIN_TEXT_TOKENS_LENGTH = 2
+# デコード時の同一トークンの連続回数の最大値
+MAX_REPEATS = 5
