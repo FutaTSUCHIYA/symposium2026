@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 import whisper
-from pyannote.audio import Model
 from pathlib import Path
 
 from src.config import MODEL_NAME, DEVICE
