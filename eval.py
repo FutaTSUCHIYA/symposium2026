@@ -67,21 +67,29 @@ def greedy_decode(model, type, xa, emb, tokenizer, max_len: int = N_TEXT_CTX):
     device = xa.device
     eot = tokenizer.eot
     initial = tokenizer.sot_sequence_including_notimestamps
+    sample_begin = len(initial)
     tokens = torch.tensor([initial] * B, device=device, dtype=torch.long)
-
     finished = torch.zeros(B, dtype=torch.bool, device=device)
-    for _ in range(max_len - tokens.shape[1]):
-        if type == "C":
-            logits = model.decode(tokens, xa, emb)
-        else:
-            logits = model.decode(tokens, xa)
-        logits = apply_first_step_filter(logits, tokens, tokenizer, len(initial))
-        next_id = logits[:, -1, :].argmax(dim=-1) # 最後の位置だけ使う
-        next_id = torch.where(finished, eot, next_id)
-        tokens = torch.cat([tokens, next_id.unsqueeze(1)], dim=1)
-        finished |= next_id == eot
-        if finished.all():
-            break
+    # Whisper 本家と同様に KV Cache を使用して推論を高速化
+    kv_cache, hooks = model.pretrained_model.install_kv_cache_hooks()
+    try:
+        for _ in range(max_len - tokens.shape[1]):
+            # 2回目以降は最後の1トークンだけ（Whisper 本家と同じ）
+            decode_tokens = tokens if tokens.shape[1] <= sample_begin else tokens[:, -1:]
+            if type == "C":
+                logits = model.decode(decode_tokens, xa, emb, kv_cache=kv_cache)
+            else:
+                logits = model.decode(decode_tokens, xa, kv_cache=kv_cache)
+            logits = apply_first_step_filter(logits, tokens, tokenizer, sample_begin) # cat前のtokensにフィルタを適用(2ループ目以降はlen(tokens) > sample_beginなので適用されないはず)
+            next_id = logits[:, -1, :].argmax(dim=-1) # 最後の位置だけ使う
+            next_id = torch.where(finished, eot, next_id)
+            tokens = torch.cat([tokens, next_id.unsqueeze(1)], dim=1)
+            finished |= next_id == eot
+            if finished.all():
+                break
+    finally:
+        for hook in hooks:
+            hook.remove()
 
     # print(f"generated length: {tokens.shape[1]}")
     out = []
