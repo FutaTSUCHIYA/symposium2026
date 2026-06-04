@@ -1,9 +1,10 @@
 import re
 from pathlib import Path
+import math
 import pandas as pd
 import torch
 from torch.nn.utils.rnn import pad_sequence
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, Subset
 from whisper.tokenizer import get_tokenizer
 
 from src.config import (
@@ -170,8 +171,15 @@ def get_dataloaders(
 	input_dir: str | Path = "./data/input/CEJC/train",
 	batch_size=BATCH_SIZE,
 	num_workers=NUM_WORKERS,
+	val_max_batches=None,
 ) -> tuple[DataLoader, DataLoader]:
-	dataset = CEJCDataset(input_dir)
+	dataset = CEJCDataset(input_dir) # ファイル名昇順
+	if val_max_batches is not None:
+		# val_max_batches * batch_size 個のバッチを等間隔にサンプリング
+		stride = math.floor(len(dataset) / val_max_batches * batch_size)
+		# 先頭val_max_batches * batch_size 個をとるより多くの種類の会話を含むことを期待して、stride ごとにindexをとる
+		indices = [i for i in range(stride - 1, len(dataset), stride)]
+		dataset = Subset(dataset, indices)
 
 	is_train = "train" in str(input_dir).lower()
 
