@@ -1,7 +1,7 @@
 import torch
 import sys
 
-from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, LOG_EVERY, PATIENCE_STEPS, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE
+from src.config import DEVICE, INPUT_DIR, OUTPUT_DIR, BATCH_SIZE, MAX_STEPS, VAL_EVERY, LOG_EVERY, PATIENCE_STEPS, SAVE_EVERY, NUM_WORKERS, TRAINABLE_BY_TYPE, N_TEXT_CTX
 from src.dataset import get_dataloaders
 from src.model import WhisperSETypeA, WhisperSETypeB, WhisperSETypeC, configure_adapter_training
 from src.trainer import train_loop
@@ -42,6 +42,9 @@ def train(type: str):
     return history, finish_time
 
 def token_length_distribution():
+    """
+    正解ラベルがN_TEXT_CTXより長いバッチを検出する
+    """
     from torch.utils.data import DataLoader
     from src.dataset import CEJCDataset, collate_fn
     import json
@@ -52,28 +55,28 @@ def token_length_distribution():
     longer_label_list = list(dict())
     print("Train:")
     for batch_idx, (_, _, labels_batch) in enumerate(train_loader):
-        if labels_batch.shape[1] > 448:
+        if labels_batch.shape[1] > N_TEXT_CTX:
             print(batch_idx, labels_batch.shape[1], "too long")
             longer_label_list.append({"split": "train", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
-        elif labels_batch.shape[1] >400:
+        elif labels_batch.shape[1] > N_TEXT_CTX - 50:
             print(batch_idx, labels_batch.shape[1], "cautious")
             longer_label_list.append({"split": "train", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
 
     print("Valid:")
     for batch_idx, (_, _, labels_batch) in enumerate(val_loader):
-        if labels_batch.shape[1] > 448:
+        if labels_batch.shape[1] > N_TEXT_CTX:
             print(batch_idx, labels_batch.shape[1], "too long")
             longer_label_list.append({"split": "valid", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
-        elif labels_batch.shape[1] >400:
+        elif labels_batch.shape[1] > N_TEXT_CTX - 50:
             print(batch_idx, labels_batch.shape[1], "cautious")
             longer_label_list.append({"split": "valid", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
 
     print("Test:")
     for batch_idx, (_, _, labels_batch) in enumerate(test_loader):
-        if labels_batch.shape[1] > 448:
+        if labels_batch.shape[1] > N_TEXT_CTX:
             print(batch_idx, labels_batch.shape[1], "too long")
             longer_label_list.append({"split": "test", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
-        elif labels_batch.shape[1] >400:
+        elif labels_batch.shape[1] > N_TEXT_CTX - 50:
             print(batch_idx, labels_batch.shape[1], "cautious")
             longer_label_list.append({"split": "test", "batch_idx": batch_idx, "label_length": labels_batch.shape[1]})
 

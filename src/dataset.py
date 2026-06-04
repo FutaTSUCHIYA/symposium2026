@@ -35,8 +35,8 @@ def _build_full_tokens(entries: list[dict], start_sec: int) -> list[int]:
 			start_rel = row["startTime"] - chunk_start
 			end_rel = row["endTime"] - chunk_start
 
-			start_rel = max(0.0, min(30.0, start_rel))
-			end_rel = max(0.0, min(30.0, end_rel))
+			start_rel = max(0.0, min(CHUNK_LENGTH, start_rel))
+			end_rel = max(0.0, min(CHUNK_LENGTH, end_rel))
 
 			start_ts_id = ts_begin + int(round(start_rel / 0.02))
 			end_ts_id = ts_begin + int(round(end_rel / 0.02))
@@ -120,6 +120,7 @@ class CEJCDataset(Dataset):
 				continue
 
 			self.chunks.append({
+				"conversation_id": conversation_id,
 				"mel_path": mel_path,
 				"embeddings_path": embeddings_path,
 				"start_sec": start_sec,
@@ -133,30 +134,36 @@ class CEJCDataset(Dataset):
 	def __getitem__(self, idx):
 		"""
 		Returns:
+			conversation_id: str (ex: "C002_006a")
+			start_sec: int (ex: 60)
 			mel_chunked: torch.Tensor (128, 3000)
 			embeddings_chunked: torch.Tensor (3000, 256)
 			labels_tensor: torch.Tensor
 		"""
 		chunk = self.chunks[idx]
 
+		conversation_id = chunk["conversation_id"]
+		start_sec = chunk["start_sec"]
 		mel_chunked = torch.load(chunk["mel_path"], map_location="cpu")
 		embeddings_chunked = torch.load(chunk["embeddings_path"], map_location="cpu")
 		full_tokens = _build_full_tokens(chunk["entries"], chunk["start_sec"])
 		labels_tensor = torch.tensor(full_tokens, dtype=torch.long)
 
-		return mel_chunked, embeddings_chunked, labels_tensor
+		return conversation_id, start_sec, mel_chunked, embeddings_chunked, labels_tensor
 
 
-def collate_fn(batch: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-	mel_chunks = [item[0] for item in batch]
-	embeddings_chunks = [item[1] for item in batch]
-	labels = [item[2] for item in batch]
+def collate_fn(batch: list[tuple[str, int, torch.Tensor, torch.Tensor, torch.Tensor]]) -> tuple[list[str], list[int], torch.Tensor, torch.Tensor, torch.Tensor]:
+	conversation_ids = [item[0] for item in batch]
+	start_secs = [item[1] for item in batch]
+	mel_chunks = [item[2] for item in batch]
+	embeddings_chunks = [item[3] for item in batch]
+	labels = [item[4] for item in batch]
 
 	mel_chunks_batch = torch.stack(mel_chunks, dim=0)
 	embeddings_chunks_batch = torch.stack(embeddings_chunks, dim=0)
 	labels_batch = pad_sequence(labels, batch_first=True, padding_value=-100)
 
-	return mel_chunks_batch, embeddings_chunks_batch, labels_batch
+	return conversation_ids, start_secs, mel_chunks_batch, embeddings_chunks_batch, labels_batch
 
 
 def get_dataloaders(

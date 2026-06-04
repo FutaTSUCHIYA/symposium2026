@@ -17,7 +17,7 @@ def train_epoch(model, dataloader, optimizer, scheduler, criterion, trainable_pa
     # tqdmでプログレスバーを表示
     progress_bar = tqdm(dataloader, desc="Training")
     
-    for batch_idx, (mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
+    for batch_idx, (_, _, mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
         # データをGPU（または適切なデバイス）に送る
         mel_chunks = mel_chunks.to(device)                  # (Batch, N_MELS, 3000)
         embeddings_chunks = embeddings_chunks.to(device)    # (Batch, 3000, 256)
@@ -60,7 +60,7 @@ def val_epoch(model, dataloader, criterion, device=DEVICE):
     tokenizer = get_tokenizer(multilingual=True, language="ja", task="transcribe")
     progress_bar = tqdm(dataloader, desc="Validating")
     with torch.inference_mode():
-        for batch_idx, (mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
+        for batch_idx, (_, _, mel_chunks, embeddings_chunks, labels_batch) in enumerate(progress_bar):
             mel_chunks = mel_chunks.to(device)
             embeddings_chunks = embeddings_chunks.to(device)
             labels_batch = labels_batch.to(device)
@@ -88,7 +88,7 @@ def plot_loss_epoch(train_losses, val_losses, type, output_dir):
 
 
 def train_one_step(model, batch, optimizer, scheduler, criterion, trainable_parameters, tokenizer, device=DEVICE):
-    mel, emb, labels = batch
+    _, _, mel, emb, labels = batch
     mel = mel.to(device, non_blocking=True)
     emb = emb.to(device, non_blocking=True)
     labels = labels.to(device, non_blocking=True)
@@ -116,7 +116,7 @@ def validate(model, dataloader, criterion, tokenizer, device=DEVICE, max_batches
     total_loss = 0.0
     n = 0
     for batch in dataloader:
-        mel, emb, labels = batch
+        _, _, mel, emb, labels = batch
         mel = mel.to(device, non_blocking=True)
         emb = emb.to(device, non_blocking=True)
         labels = labels.to(device, non_blocking=True)
