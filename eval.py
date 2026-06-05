@@ -101,11 +101,11 @@ def evaluate(type: str, model_path: str | None = None):
                 })
 
     os.makedirs(f"{OUTPUT_DIR}/eval", exist_ok=True)
-    with open(f"{OUTPUT_DIR}/eval/{pth_prefix}_test_{run_id}.jsonl", "w", encoding="utf-8") as f:
+    with open(f"{OUTPUT_DIR}/eval/{pth_prefix}test_{run_id}.jsonl", "w", encoding="utf-8") as f:
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    print(f"Evaluation results saved to {OUTPUT_DIR}/eval/{pth_prefix}_test_{run_id}.jsonl")
+    print(f"Evaluation results saved to {OUTPUT_DIR}/eval/{pth_prefix}test_{run_id}.jsonl")
 
     all_refs = [record["ref"] for record in records]
     all_hypos = [record["hypo"] for record in records]
