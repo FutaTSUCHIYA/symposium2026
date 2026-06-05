@@ -55,9 +55,10 @@ def evaluate(type: str, model_path: str | None = None):
     else:
         latest_model_path, run_id = find_latest_model(f"{OUTPUT_DIR}/models", type)
     
-    match = re.match(r"(.*)best.pth", str(latest_model_path))
+    match = re.match(r"(.*)best.*\.pth", str(latest_model_path.name))
     if match:
         pth_prefix = match.group(1)
+    print(pth_prefix)
     
     missing, unexpected = load_trainable_checkpoint(model, latest_model_path, DEVICE)
     print(f"Model loaded from {latest_model_path} (missing={len(missing)}, unexpected={len(unexpected)})")
