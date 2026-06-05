@@ -219,7 +219,8 @@ def train_loop(
                 n_keys = save_trainable_checkpoint(model, ckpt)
                 print(f"  -> best updated: {best_val:.4f} ({n_keys} keys)")
 
-            if not stage2 and global_step - last_improve_step_loss >= patience * val_every:
+            # if not stage2 and global_step - last_improve_step_loss >= patience * val_every:
+            if global_step - last_improve_step_loss >= patience * val_every:
                 print(f"Early stop at step {global_step} (no val improve for {patience} times)")
                 break
 
@@ -245,9 +246,9 @@ def train_loop(
                 n_keys = save_trainable_checkpoint(model, ckpt)
                 print(f"  -> best updated: {best_cer:.4f} ({n_keys} keys)")
 
-            if global_step - last_improve_step_cer >= patience * greedy_every:
-                print(f"Early stop at step {global_step} (no greedy improve for {patience} times)")
-                break
+            # if global_step - last_improve_step_cer >= patience * greedy_every:
+            #     print(f"Early stop at step {global_step} (no greedy improve for {patience} times)")
+            #     break
 
         if save_every is not None and global_step % save_every == 0:
             ckpt = Path(output_dir) / "models" / f"{pth_prefix}step{global_step}.pth"
